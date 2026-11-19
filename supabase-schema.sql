@@ -13,12 +13,17 @@ create table if not exists public.milan_rooms (
   room_code text not null unique check (room_code ~ '^[A-F0-9]{6}$'),
   game_id text not null check (game_id in ('mafia', 'outsider', 'codenames', 'guess')),
   host_id uuid not null references auth.users(id),
-  max_players integer not null check (max_players between 2 and 12),
+  max_players integer not null check (max_players between 2 and 15),
   status text not null default 'lobby' check (status in ('lobby', 'playing', 'finished')),
   state jsonb not null default '{"public":{"phase":"lobby"},"private":{}}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.milan_rooms drop constraint if exists milan_rooms_max_players_check;
+update public.milan_rooms set max_players = 2 where max_players < 2;
+alter table public.milan_rooms
+  add constraint milan_rooms_max_players_check check (max_players between 2 and 15);
 
 create table if not exists public.milan_room_players (
   room_id uuid not null references public.milan_rooms(room_id) on delete cascade,
@@ -57,7 +62,7 @@ begin
     nullif(new.raw_user_meta_data ->> 'nickname', ''),
     nullif(new.raw_user_meta_data ->> 'user_name', ''),
     nullif(new.raw_user_meta_data ->> 'username', ''),
-    'لاعب ميلان'
+    'لاعب Milan'
   );
   v_avatar := coalesce(
     nullif(new.raw_user_meta_data ->> 'avatar_url', ''),
@@ -87,7 +92,7 @@ select id, left(coalesce(
   nullif(raw_user_meta_data ->> 'nickname', ''),
   nullif(raw_user_meta_data ->> 'user_name', ''),
   nullif(raw_user_meta_data ->> 'username', ''),
-  'لاعب ميلان'
+  'لاعب Milan'
 ), 24),
 coalesce(
   nullif(raw_user_meta_data ->> 'avatar_url', ''),
@@ -265,6 +270,7 @@ declare
   v_me jsonb;
   v_cards jsonb;
   v_teammates jsonb;
+  v_roles jsonb;
 begin
   if auth.uid() is null then raise exception 'سجّل الدخول أولاً'; end if;
   select r.* into v_room
@@ -275,6 +281,28 @@ begin
 
   v_public := v_room.state -> 'public';
   v_me := coalesce(v_room.state -> 'private' -> auth.uid()::text, '{}'::jsonb);
+
+  if v_room.game_id = 'outsider'
+    and v_public ->> 'phase' = 'spy_guess'
+    and v_public ->> 'guessingSpy' = auth.uid()::text then
+    v_me := jsonb_set(
+      v_me,
+      '{wordOptions}',
+      coalesce(v_room.state -> 'private' -> '_meta' -> 'wordOptions', '[]'::jsonb),
+      true
+    );
+  end if;
+
+  if v_room.game_id = 'mafia' and v_room.status = 'finished' then
+    select coalesce(jsonb_object_agg(member.key, member.value -> 'role'), '{}'::jsonb)
+    into v_roles
+    from jsonb_each(coalesce(v_room.state -> 'private', '{}'::jsonb)) as member
+    where member.value ? 'role';
+    v_public := v_public || jsonb_build_object(
+      'roles', v_roles,
+      'mafiaLog', coalesce(v_room.state -> 'private' -> '_mafiaLog', '[]'::jsonb)
+    );
+  end if;
 
   if v_room.game_id = 'mafia' and v_me ->> 'role' = 'mafia' and v_room.status <> 'finished' then
     select coalesce(jsonb_agg(member.key), '[]'::jsonb)
@@ -320,6 +348,61 @@ begin
 end;
 $$;
 
+create or replace function public.milan_resolve_outsider_vote(p_public jsonb, p_private jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_votes jsonb;
+  v_target uuid;
+  v_top_count integer;
+  v_tie boolean;
+  v_public jsonb := p_public;
+  v_winner text;
+begin
+  select coalesce(jsonb_object_agg(vote.voter, vote.vote_target), '{}'::jsonb)
+  into v_votes
+  from jsonb_each_text(coalesce(p_public -> 'votes', '{}'::jsonb)) as vote(voter, vote_target)
+  where not (coalesce(p_public -> 'kicked', '[]'::jsonb) ? vote.voter)
+    and not (coalesce(p_public -> 'kicked', '[]'::jsonb) ? vote.vote_target);
+
+  select vote_target::uuid, count(*)::integer
+  into v_target, v_top_count
+  from jsonb_each_text(v_votes) as vote(voter, vote_target)
+  group by vote_target
+  order by count(*) desc
+  limit 1;
+
+  select count(*) > 1 into v_tie
+  from (
+    select count(*) as votes
+    from jsonb_each_text(v_votes)
+    group by value
+    having count(*) = v_top_count
+  ) as tied_targets;
+
+  if v_target is null or coalesce(v_tie, false) then
+    v_public := jsonb_set(v_public, '{phase}', '"discussion"'::jsonb, true);
+    v_public := jsonb_set(v_public, '{votes}', '{}'::jsonb, true);
+    v_public := jsonb_set(v_public, '{round}', to_jsonb(coalesce((v_public ->> 'round')::integer, 1) + 1), true);
+    v_public := v_public - 'phaseEndsAt' - 'guessingSpy';
+  elsif exists (
+    select 1 from jsonb_each(p_private) member
+    where member.key = v_target::text and coalesce((member.value ->> 'spy')::boolean, false)
+  ) then
+    v_public := jsonb_set(v_public, '{phase}', '"spy_guess"'::jsonb, true);
+    v_public := jsonb_set(v_public, '{guessingSpy}', to_jsonb(v_target::text), true);
+    v_public := v_public - 'phaseEndsAt';
+  else
+    v_winner := 'spy';
+    v_public := v_public - 'phaseEndsAt';
+  end if;
+
+  return jsonb_build_object('public', v_public, 'winner', v_winner);
+end;
+$$;
+
 create or replace function public.milan_room_command(
   p_action text,
   p_code text default null,
@@ -362,23 +445,31 @@ declare
   v_score integer;
   v_spy_count integer;
   v_spy_ids uuid[];
+  v_choices text[];
   v_key text;
   v_secret jsonb;
   v_roles text[];
   v_role text;
   v_night jsonb;
   v_mafia_votes jsonb;
+  v_mafia_log jsonb;
+  v_log_entry jsonb;
   v_mafia_count integer;
   v_doctor_count integer;
   v_detective_count integer;
   v_active_count integer;
-  v_ready boolean;
+  v_protected boolean := false;
+  v_outcome text;
   v_winner text;
   v_aliases jsonb;
   v_answer text;
+  v_resolution jsonb;
+  v_json_list jsonb;
+  v_json_key text;
   v_series_number integer;
   v_series_limit integer;
   v_command_payload jsonb;
+  v_target_text text;
 begin
   if v_uid is null then raise exception 'سجّل الدخول عبر Discord أولاً'; end if;
   v_name := left(trim(coalesce(p_display_name, '')), 24);
@@ -386,7 +477,13 @@ begin
   if p_action = 'create' then
     if p_game not in ('mafia', 'outsider', 'codenames', 'guess') then raise exception 'اللعبة غير مدعومة'; end if;
     if char_length(v_name) < 1 then raise exception 'اكتب اسمك في اللعبة'; end if;
-    if p_max_players < 2 or p_max_players > 12 then raise exception 'عدد اللاعبين غير صالح'; end if;
+    if p_max_players < 2 or p_max_players > 15 then raise exception 'عدد اللاعبين يجب أن يكون بين ٢ و١٥'; end if;
+    if (p_game = 'mafia' and p_max_players < 2)
+      or (p_game = 'outsider' and p_max_players < 3)
+      or (p_game = 'codenames' and p_max_players < 4)
+      or (p_game = 'guess' and p_max_players < 3) then
+      raise exception 'سعة الغرفة أقل من الحد الأدنى لهذه اللعبة';
+    end if;
     if not exists (select 1 from public.milan_profiles where user_id = v_uid) then
       raise exception 'الملف الشخصي غير جاهز، أعد تسجيل الدخول';
     end if;
@@ -448,15 +545,21 @@ begin
     v_series_limit := coalesce((v_public ->> 'matchLimit')::integer, v_series_number);
     if v_series_number >= v_series_limit then raise exception 'اكتملت الجولات المحددة لهذه الغرفة'; end if;
     select count(*) into v_count from public.milan_room_players where room_id = v_room.room_id;
-    if (v_room.game_id = 'mafia' and v_count < 5)
+    if (v_room.game_id = 'mafia' and v_count < 2)
       or (v_room.game_id = 'outsider' and v_count < 3)
       or (v_room.game_id = 'codenames' and v_count < 4)
-      or (v_room.game_id = 'guess' and v_count < 2) then
+      or (v_room.game_id = 'guess' and v_count < 3) then
       raise exception 'عدد اللاعبين أقل من الحد الأدنى لهذه اللعبة';
     end if;
     v_command_payload := jsonb_build_object('seriesRounds', v_series_limit);
     if v_room.game_id = 'outsider' then
       v_command_payload := v_command_payload || jsonb_build_object('spyCount', coalesce(v_public -> 'spyCount', '1'::jsonb));
+    elsif v_room.game_id = 'mafia' then
+      v_command_payload := v_command_payload || jsonb_build_object(
+        'mafiaCount', coalesce(v_public -> 'mafiaCount', '1'::jsonb),
+        'doctorCount', coalesce(v_public -> 'doctorCount', '0'::jsonb),
+        'detectiveCount', coalesce(v_public -> 'detectiveCount', '0'::jsonb)
+      );
     end if;
     v_public := jsonb_build_object(
       'phase', 'lobby',
@@ -478,14 +581,80 @@ begin
     );
   end if;
 
+  if p_action = 'mafia_replay' then
+    if v_uid <> v_room.host_id or v_room.game_id <> 'mafia' or v_room.status <> 'finished' then
+      raise exception 'مضيف الغرفة فقط يستطيع إعادة مباراة المافيا';
+    end if;
+    select count(*) into v_count from public.milan_room_players where room_id = v_room.room_id;
+    if v_count < 2 then raise exception 'تحتاج المافيا إلى لاعبين على الأقل'; end if;
+    v_series_number := coalesce((v_public ->> 'matchNumber')::integer, 1) + 1;
+    v_command_payload := jsonb_build_object(
+      'seriesRounds', 1,
+      'mafiaCount', coalesce(v_public -> 'mafiaCount', '1'::jsonb),
+      'doctorCount', coalesce(v_public -> 'doctorCount', '0'::jsonb),
+      'detectiveCount', coalesce(v_public -> 'detectiveCount', '0'::jsonb)
+    );
+    v_public := jsonb_build_object(
+      'phase', 'lobby',
+      'matchNumber', v_series_number,
+      'matchLimit', v_series_number
+    );
+    update public.milan_rooms
+    set status = 'lobby',
+        state = jsonb_build_object('public', v_public, 'private', '{}'::jsonb),
+        updated_at = now()
+    where room_id = v_room.room_id;
+    return public.milan_room_command(
+      'start',
+      v_room.room_code,
+      v_room.game_id,
+      null,
+      p_display_name,
+      v_command_payload
+    );
+  end if;
+
+  if p_action = 'new_outsider_round' then
+    if v_uid <> v_room.host_id or v_room.game_id <> 'outsider' or v_room.status <> 'finished' then
+      raise exception 'مضيف الغرفة فقط يستطيع بدء جولة جديدة';
+    end if;
+    select count(*) into v_count from public.milan_room_players where room_id = v_room.room_id;
+    if v_count < 3 then raise exception 'تحتاج اللعبة إلى ٣ لاعبين على الأقل'; end if;
+    v_series_number := coalesce((v_public ->> 'outsiderRound')::integer, 1) + 1;
+    v_series_limit := 1;
+    v_command_payload := jsonb_build_object(
+      'seriesRounds', v_series_limit,
+      'spyCount', coalesce(v_public -> 'spyCount', '1'::jsonb),
+      'outsiderRound', v_series_number
+    );
+    v_public := jsonb_build_object(
+      'phase', 'lobby',
+      'matchNumber', 1,
+      'matchLimit', v_series_limit
+    );
+    update public.milan_rooms
+    set status = 'lobby',
+        state = jsonb_build_object('public', v_public, 'private', '{}'::jsonb),
+        updated_at = now()
+    where room_id = v_room.room_id;
+    return public.milan_room_command(
+      'start',
+      v_room.room_code,
+      v_room.game_id,
+      null,
+      p_display_name,
+      v_command_payload
+    );
+  end if;
+
   if p_action = 'start' then
     if v_uid <> v_room.host_id then raise exception 'صاحب الغرفة فقط يبدأ الجولة'; end if;
     if v_room.status <> 'lobby' then raise exception 'الجولة بدأت بالفعل'; end if;
     select count(*) into v_count from public.milan_room_players where room_id = v_room.room_id;
-    if (v_room.game_id = 'mafia' and v_count < 5)
+    if (v_room.game_id = 'mafia' and v_count < 2)
       or (v_room.game_id = 'outsider' and v_count < 3)
       or (v_room.game_id = 'codenames' and v_count < 4)
-      or (v_room.game_id = 'guess' and v_count < 2) then
+      or (v_room.game_id = 'guess' and v_count < 3) then
       raise exception 'عدد اللاعبين أقل من الحد الأدنى لهذه اللعبة';
     end if;
     if coalesce(p_payload ->> 'seriesRounds', coalesce(v_public ->> 'matchLimit', '3')) !~ '^([1-9]|10)$' then
@@ -498,31 +667,88 @@ begin
       if coalesce(p_payload ->> 'spyCount', '1') !~ '^[1-4]$' then raise exception 'عدد اللاعبين خارج السالفة غير صالح'; end if;
       v_spy_count := coalesce((p_payload ->> 'spyCount')::integer, 1);
       if v_spy_count > greatest(1, v_count / 3) then raise exception 'عدد اللاعبين خارج السالفة كبير على عدد المشاركين'; end if;
+    elsif v_room.game_id = 'mafia' then
+      if coalesce(p_payload ->> 'mafiaCount', greatest(1, v_count / 4)::text) !~ '^[1-9][0-9]*$'
+        or coalesce(p_payload ->> 'doctorCount', case when v_count >= 5 then '1' else '0' end) !~ '^(0|[1-9][0-9]*)$'
+        or coalesce(p_payload ->> 'detectiveCount', case when v_count >= 5 then '1' else '0' end) !~ '^(0|[1-9][0-9]*)$' then
+        raise exception 'توزيع الأدوار غير صالح';
+      end if;
+      v_mafia_count := coalesce((p_payload ->> 'mafiaCount')::integer, greatest(1, v_count / 4));
+      v_doctor_count := coalesce((p_payload ->> 'doctorCount')::integer, case when v_count >= 5 then 1 else 0 end);
+      v_detective_count := coalesce((p_payload ->> 'detectiveCount')::integer, case when v_count >= 5 then 1 else 0 end);
+      if v_mafia_count + v_doctor_count + v_detective_count >= v_count then
+        raise exception 'لازم يبقى مواطن واحد على الأقل';
+      end if;
     end if;
     v_public := jsonb_build_object(
-      'phase', case when v_room.game_id = 'mafia' then 'night' when v_room.game_id = 'outsider' then 'discussion' when v_room.game_id = 'codenames' then 'clue' else 'question' end,
+      'phase', case when v_room.game_id = 'mafia' then 'reveal' when v_room.game_id = 'outsider' then 'dealing' when v_room.game_id = 'codenames' then 'clue' else 'question' end,
       'round', 1,
       'matchNumber', v_series_number,
       'matchLimit', v_series_limit
     );
+    if v_room.game_id = 'outsider' then
+      v_public := v_public || jsonb_build_object(
+        'outsiderRound',
+        coalesce((p_payload ->> 'outsiderRound')::integer, v_series_number)
+      );
+    end if;
     v_private := '{}'::jsonb;
 
     if v_room.game_id = 'mafia' then
-      v_mafia_count := greatest(1, v_count / 4);
-      v_roles := array_fill('mafia'::text, array[v_mafia_count])
-        || array['doctor', 'detective']
-        || array_fill('town'::text, array[v_count - v_mafia_count - 2]);
+      v_private := jsonb_build_object('_mafiaLog', '[]'::jsonb);
+      v_roles := array_fill('mafia'::text, array[v_mafia_count]);
+      if v_doctor_count > 0 then v_roles := v_roles || array_fill('doctor'::text, array[v_doctor_count]); end if;
+      if v_detective_count > 0 then v_roles := v_roles || array_fill('detective'::text, array[v_detective_count]); end if;
+      v_roles := v_roles || array_fill('town'::text, array[v_count - cardinality(v_roles)]);
       select array_agg(role order by random()) into v_roles
       from unnest(v_roles) as roles(role);
       v_index := 0;
       for v_player in select user_id from public.milan_room_players where room_id = v_room.room_id order by random() loop
         v_index := v_index + 1;
-        v_private := jsonb_set(v_private, array[v_player.user_id::text], jsonb_build_object('role', v_roles[v_index]), true);
+        v_private := jsonb_set(
+          v_private,
+          array[v_player.user_id::text],
+          jsonb_build_object('role', v_roles[v_index], 'ready', false),
+          true
+        );
       end loop;
-      v_public := v_public || jsonb_build_object('phase', 'night', 'eliminated', '[]'::jsonb, 'roleReveals', '{}'::jsonb, 'votes', '{}'::jsonb);
+      v_public := v_public || jsonb_build_object(
+        'phase', 'reveal',
+        'eliminated', '[]'::jsonb,
+        'votes', '{}'::jsonb,
+        'readyCount', 0,
+        'mafiaCount', v_mafia_count,
+        'doctorCount', v_doctor_count,
+        'detectiveCount', v_detective_count,
+        'phaseEndsAt', to_jsonb(clock_timestamp() + interval '10 seconds')
+      );
     elsif v_room.game_id = 'outsider' then
-      v_words := array['قهوة','مطار','بحر','مدرسة','بيتزا','مكتبة','مطر','كرة قدم','سينما','نخلة','ساعة','قطار','مستشفى','حديقة','جبل','سوق','مسبح','طائرة','شاورما','قمر'];
+      v_words := array['قهوة','مطار','بحر','مدرسة','بيتزا','مكتبة','مطر','كرة قدم','سينما','نخلة','ساعة','قطار','مستشفى','حديقة','جبل','سوق','مسبح','طائرة','شاورما','قمر','مكيف'];
       v_key := v_words[1 + floor(random() * array_length(v_words, 1))::integer];
+      v_choices := case v_key
+        when 'قهوة' then array['قهوة','شاي','عصير','حليب']
+        when 'مطار' then array['مطار','محطة','ميناء','موقف']
+        when 'بحر' then array['بحر','نهر','بحيرة','محيط']
+        when 'مدرسة' then array['مدرسة','جامعة','روضة','معهد']
+        when 'بيتزا' then array['بيتزا','برغر','شاورما','فطيرة']
+        when 'مكتبة' then array['مكتبة','متجر','مدرسة','متحف']
+        when 'مطر' then array['مطر','ثلج','برد','ضباب']
+        when 'كرة قدم' then array['كرة قدم','كرة سلة','تنس','كرة طائرة']
+        when 'سينما' then array['سينما','مسرح','تلفاز','حفلة']
+        when 'نخلة' then array['نخلة','زيتون','صنوبر','ورد']
+        when 'ساعة' then array['ساعة','هاتف','منبه','تقويم']
+        when 'قطار' then array['قطار','حافلة','سيارة','طائرة']
+        when 'مستشفى' then array['مستشفى','عيادة','صيدلية','مختبر']
+        when 'حديقة' then array['حديقة','مزرعة','غابة','ملعب']
+        when 'جبل' then array['جبل','تل','واد','صحراء']
+        when 'سوق' then array['سوق','متجر','مول','مزاد']
+        when 'مسبح' then array['مسبح','بحر','نافورة','بحيرة']
+        when 'طائرة' then array['طائرة','مروحية','صاروخ','منطاد']
+        when 'شاورما' then array['شاورما','كباب','فلافل','برغر']
+        when 'مكيف' then array['مكيف','مكيف صحراوي','مكيف سبلت','مروحة']
+        else array['قمر','شمس','نجم','كوكب']
+      end;
+      select array_agg(choice order by random()) into v_choices from unnest(v_choices) as options(choice);
       select array_agg(selected.user_id) into v_spy_ids
       from (
         select user_id from public.milan_room_players
@@ -536,8 +762,16 @@ begin
           'word', case when v_player.user_id = any(v_spy_ids) then null else v_key end
         ), true);
       end loop;
-      v_private := v_private || jsonb_build_object('_meta',jsonb_build_object('word',v_key));
-      v_public := v_public || jsonb_build_object('phase','discussion','votes','{}'::jsonb,'spyCount',v_spy_count);
+      v_private := v_private || jsonb_build_object(
+        '_meta',
+        jsonb_build_object('word',v_key, 'wordOptions', to_jsonb(v_choices))
+      );
+      v_public := v_public || jsonb_build_object(
+        'phase','dealing',
+        'phaseEndsAt',to_jsonb(clock_timestamp() + interval '10 seconds'),
+        'votes','{}'::jsonb,
+        'spyCount',v_spy_count
+      );
     elsif v_room.game_id = 'codenames' then
       v_words := array['قمر','بحر','عين','ورق','مفتاح','نجم','ملعب','سحاب','نار','كتاب','حصان','تفاح','مدينة','جسر','مطر','ذهب','باب','نهر','ساعة','صوت','سيف','ظل','ورد','بيت','حوت','طريق','ثلج','ملك','كرسي','ريشة','موج','نخلة'];
       select array_agg(word order by random()) into v_words from unnest(v_words) as words(word);
@@ -600,188 +834,468 @@ begin
     return public.milan_room_snapshot(v_room.room_code);
   end if;
 
+  if p_action in ('outsider_timeout', 'mafia_timeout') and v_room.status <> 'playing' then
+    return public.milan_room_snapshot(v_room.room_code);
+  end if;
+
   if v_room.status <> 'playing' then raise exception 'لا توجد جولة قيد اللعب'; end if;
 
-  if p_action = 'night_action' then
-    if v_room.game_id <> 'mafia' or v_public ->> 'phase' <> 'night' then raise exception 'لا توجد مرحلة ليلية مفتوحة'; end if;
-    if coalesce(v_public -> 'eliminated', '[]'::jsonb) ? v_uid::text then raise exception 'اللاعب المقصى لا يشارك في الليل'; end if;
-    v_role := v_secret ->> 'role';
-    if v_role not in ('mafia', 'doctor', 'detective') then raise exception 'ليس لديك إجراء ليلي'; end if;
-    if v_secret ->> 'actedRound' = v_public ->> 'round' then raise exception 'سجلت إجراءك لهذه الليلة بالفعل'; end if;
-    begin v_target := (p_payload ->> 'target')::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
-    if not exists (
-      select 1 from public.milan_room_players p
-      where p.room_id = v_room.room_id
-        and p.user_id = v_target
-        and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
-    ) then raise exception 'اختر لاعبًا موجودًا وما زال في الجولة'; end if;
-    if v_role = 'mafia' and (
-      v_target = v_uid or v_private -> v_target::text ->> 'role' = 'mafia'
-    ) then raise exception 'المافيا تختار لاعبًا من أهل المدينة'; end if;
-    if v_role = 'detective' and v_target = v_uid then raise exception 'اختر لاعبًا آخر للتحقق منه'; end if;
-
-    v_night := coalesce(v_private -> '_night', '{}'::jsonb);
-    if v_role = 'mafia' then
-      v_mafia_votes := coalesce(v_night -> 'mafiaVotes', '{}'::jsonb);
-      if v_mafia_votes ? v_uid::text then raise exception 'صوت المافيا مسجل بالفعل'; end if;
-      v_mafia_votes := v_mafia_votes || jsonb_build_object(v_uid::text, v_target::text);
-      v_night := jsonb_set(v_night, '{mafiaVotes}', v_mafia_votes, true);
-    elsif v_role = 'doctor' then
-      if v_night ? 'doctorTarget' then raise exception 'اختيار الطبيب مسجل بالفعل'; end if;
-      v_night := jsonb_set(v_night, '{doctorTarget}', to_jsonb(v_target::text), true);
-    else
-      if v_night ? 'detectiveTarget' then raise exception 'تحقيق المحقق مسجل بالفعل'; end if;
-      v_night := jsonb_set(v_night, '{detectiveTarget}', to_jsonb(v_target::text), true);
-      v_secret := jsonb_set(v_secret, '{lastInvestigation}', jsonb_build_object(
-        'round', (v_public ->> 'round')::integer,
-        'target', v_target::text,
-        'isMafia', v_private -> v_target::text ->> 'role' = 'mafia'
-      ), true);
+  if p_action = 'kick_player' then
+    if v_uid <> v_room.host_id then raise exception 'مضيف الغرفة فقط يستطيع إخراج لاعب من المباراة'; end if;
+    begin v_target := (p_payload ->> 'playerId')::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
+    if v_target = v_room.host_id
+      or not exists (
+        select 1 from public.milan_room_players
+        where room_id = v_room.room_id and user_id = v_target
+      ) then raise exception 'لا يمكن إخراج هذا اللاعب من المباراة'; end if;
+    if coalesce(v_public -> 'kicked', '[]'::jsonb) ? v_target::text then
+      raise exception 'تم إخراج هذا اللاعب من المباراة بالفعل';
     end if;
-    v_secret := jsonb_set(v_secret, '{actedRound}', to_jsonb((v_public ->> 'round')::integer), true);
-    v_secret := jsonb_set(v_secret, '{nightAction}', to_jsonb(v_role), true);
-    v_private := jsonb_set(v_private, array[v_uid::text], v_secret, true);
-    v_private := jsonb_set(v_private, '{_night}', v_night, true);
 
-    select count(*) into v_mafia_count
+    select count(*) into v_count
     from public.milan_room_players p
     where p.room_id = v_room.room_id
-      and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
-      and v_private -> p.user_id::text ->> 'role' = 'mafia';
-    select count(*) into v_doctor_count
-    from public.milan_room_players p
-    where p.room_id = v_room.room_id
-      and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
-      and v_private -> p.user_id::text ->> 'role' = 'doctor';
-    select count(*) into v_detective_count
-    from public.milan_room_players p
-    where p.room_id = v_room.room_id
-      and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
-      and v_private -> p.user_id::text ->> 'role' = 'detective';
-    v_mafia_votes := coalesce(v_night -> 'mafiaVotes', '{}'::jsonb);
-    v_ready := jsonb_object_length(v_mafia_votes) >= v_mafia_count
-      and (v_doctor_count = 0 or v_night ? 'doctorTarget')
-      and (v_detective_count = 0 or v_night ? 'detectiveTarget');
+      and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+    v_count := v_count - 1;
+    if (v_room.game_id = 'mafia' and v_count < 2)
+      or (v_room.game_id = 'outsider' and v_count < 3)
+      or (v_room.game_id = 'codenames' and v_count < 4)
+      or (v_room.game_id = 'guess' and v_count < 3) then
+      raise exception 'لا يمكن إخراج اللاعب؛ سيصبح عدد المشاركين أقل من الحد الأدنى للعبة';
+    end if;
 
-    if v_ready then
-      select vote_target::uuid, count(*)::integer into v_top, v_top_count
-      from jsonb_each_text(v_mafia_votes) as vote(voter, vote_target)
-      group by vote_target
-      order by count(*) desc
-      limit 1;
-      select count(*) > 1 into v_tie
-      from (
-        select count(*) as votes
-        from jsonb_each_text(v_mafia_votes)
-        group by value
-        having count(*) = v_top_count
-      ) as tied_targets;
-
-      v_target := null;
-      if not coalesce(v_tie, false) and v_night ->> 'doctorTarget' is distinct from v_top::text then
-        v_target := v_top;
-        v_public := jsonb_set(
-          v_public,
-          '{eliminated}',
-          coalesce(v_public -> 'eliminated', '[]'::jsonb) || to_jsonb(v_target::text),
-          true
-        );
-        v_public := jsonb_set(
-          v_public,
-          array['roleReveals', v_target::text],
-          to_jsonb(v_private -> v_target::text ->> 'role'),
-          true
-        );
+    v_secret := coalesce(v_private -> v_target::text, '{}'::jsonb);
+    if v_room.game_id = 'codenames' then
+      select count(*) into v_count
+      from public.milan_room_players p
+      where p.room_id = v_room.room_id
+        and v_private -> p.user_id::text ->> 'team' = v_secret ->> 'team'
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+      if v_count <= 1 then raise exception 'لا يمكن إخراج آخر لاعب في الفريق'; end if;
+      if coalesce((v_secret ->> 'spymaster')::boolean, false) then
+        select p.user_id into v_id
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and p.user_id <> v_target
+          and v_private -> p.user_id::text ->> 'team' = v_secret ->> 'team'
+          and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
+        order by p.joined_at
+        limit 1;
+        if v_id is null then raise exception 'لا يوجد لاعب بديل لقائد الفريق'; end if;
+        v_secret := coalesce(v_private -> v_id::text, '{}'::jsonb);
+        v_secret := jsonb_set(v_secret, '{spymaster}', 'true'::jsonb, true);
+        v_secret := jsonb_set(v_secret, '{key}', coalesce(v_private -> v_target::text -> 'key', 'null'::jsonb), true);
+        v_private := jsonb_set(v_private, array[v_id::text], v_secret, true);
       end if;
-      v_public := jsonb_set(v_public, '{nightEliminated}', coalesce(to_jsonb(v_target::text), 'null'::jsonb), true);
-      v_public := jsonb_set(v_public, '{phase}', '"day"'::jsonb, true);
+    end if;
+
+    v_public := jsonb_set(
+      v_public,
+      '{kicked}',
+      coalesce(v_public -> 'kicked', '[]'::jsonb) || to_jsonb(v_target::text),
+      true
+    );
+    if v_room.game_id in ('mafia', 'guess')
+      and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? v_target::text) then
+      v_public := jsonb_set(
+        v_public,
+        '{eliminated}',
+        coalesce(v_public -> 'eliminated', '[]'::jsonb) || to_jsonb(v_target::text),
+        true
+      );
+    end if;
+
+    if v_room.game_id = 'mafia' then
       v_public := jsonb_set(v_public, '{votes}', '{}'::jsonb, true);
-      v_private := v_private - '_night';
+      if v_public ->> 'phase' = 'vote' then
+        v_public := v_public - 'voteResult';
+      end if;
+      if v_public ->> 'phase' = 'reveal' then
+        select count(*), count(*) filter (where coalesce((v_private -> p.user_id::text ->> 'ready')::boolean, false))
+        into v_count, v_active_count
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+        v_public := jsonb_set(v_public, '{readyCount}', to_jsonb(v_active_count), true);
+        if v_count > 0 and v_active_count = v_count then
+          v_public := jsonb_set(v_public, '{phase}', '"night"'::jsonb, true);
+          v_public := jsonb_set(v_public, '{round}', '1'::jsonb, true);
+          v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '20 seconds'), true);
+        end if;
+      elsif v_public ->> 'phase' = 'night' then
+        v_private := v_private - '_night';
+        v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '20 seconds'), true);
+        for v_player in
+          select p.user_id from public.milan_room_players p
+          where p.room_id = v_room.room_id
+            and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
+        loop
+          v_secret := coalesce(v_private -> v_player.user_id::text, '{}'::jsonb) - 'actedRound';
+          v_private := jsonb_set(v_private, array[v_player.user_id::text], v_secret, true);
+        end loop;
+      end if;
 
       select count(*) into v_count
       from public.milan_room_players p
       where p.room_id = v_room.room_id
-        and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text);
+        and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
       select count(*) into v_active
       from public.milan_room_players p
       where p.room_id = v_room.room_id
         and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
         and v_private -> p.user_id::text ->> 'role' = 'mafia';
-      if v_active = 0 then v_winner := 'town';
-      elsif v_active >= v_count - v_active then v_winner := 'mafia';
+      if v_active = 0 then
+        v_winner := 'town';
+      elsif v_count <= 2 then
+        v_winner := case when v_active >= v_count - v_active then 'mafia' else 'town' end;
+      end if;
+    elsif v_room.game_id = 'outsider' then
+      if v_public ->> 'phase' = 'spy_guess' and v_public ->> 'guessingSpy' = v_target::text then
+        v_winner := 'crew';
+      elsif v_public ->> 'phase' = 'vote' then
+        v_public := jsonb_set(v_public, '{votes}', '{}'::jsonb, true);
+        v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '15 seconds'), true);
+      end if;
+    elsif v_room.game_id = 'guess' then
+      v_public := jsonb_set(v_public, '{qualified}', '[]'::jsonb, true);
+      v_public := jsonb_set(v_public, '{skipped}', '[]'::jsonb, true);
+      select count(*) into v_count
+      from public.milan_room_players p
+      where p.room_id = v_room.room_id
+        and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+      if v_count = 1 then
+        select p.user_id into v_id
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+          and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
+        limit 1;
+        v_public := jsonb_set(v_public, '{winners}', jsonb_build_array(v_id::text), true);
+        v_public := jsonb_set(v_public, '{phase}', '"result"'::jsonb, true);
+        v_winner := 'quiz';
+      end if;
+    end if;
+
+    update public.milan_rooms
+    set state = jsonb_build_object('public', v_public, 'private', v_private),
+        updated_at = now()
+    where room_id = v_room.room_id;
+    if v_winner is not null then
+      perform public.milan_finish_room(v_room.room_id, v_winner);
+    end if;
+    return public.milan_room_snapshot(v_room.room_code);
+  end if;
+
+  if coalesce(v_public -> 'kicked', '[]'::jsonb) ? v_uid::text
+    and p_action not in ('mafia_timeout', 'outsider_timeout') then
+    raise exception 'تم إخراجك من المباراة، يمكنك متابعة اللعب كمشاهد';
+  end if;
+
+  if p_action in ('ready', 'night_action', 'mafia_timeout') then
+    if v_room.game_id <> 'mafia' then raise exception 'هذا الإجراء مخصص للمافيا'; end if;
+    if p_action = 'ready' then
+      if v_public ->> 'phase' <> 'reveal' then raise exception 'مرحلة قراءة الأدوار انتهت'; end if;
+      if coalesce((v_secret ->> 'ready')::boolean, false) then raise exception 'أنت جاهز بالفعل'; end if;
+      v_secret := jsonb_set(v_secret, '{ready}', 'true'::jsonb, true);
+      v_private := jsonb_set(v_private, array[v_uid::text], v_secret, true);
+      select count(*), count(*) filter (where coalesce((v_private -> p.user_id::text ->> 'ready')::boolean, false))
+      into v_count, v_active_count
+      from public.milan_room_players p
+      where p.room_id = v_room.room_id
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+      v_public := jsonb_set(v_public, '{readyCount}', to_jsonb(v_active_count), true);
+      if v_active_count = v_count then
+        v_public := jsonb_set(v_public, '{phase}', '"night"'::jsonb, true);
+        v_public := jsonb_set(v_public, '{round}', '1'::jsonb, true);
+        v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '20 seconds'), true);
+      end if;
+    elsif p_action = 'night_action' then
+      if v_public ->> 'phase' <> 'night' then raise exception 'لا توجد مرحلة ليلية مفتوحة'; end if;
+      if coalesce(v_public -> 'eliminated', '[]'::jsonb) ? v_uid::text then raise exception 'اللاعب المقصى لا يشارك في الليل'; end if;
+      v_role := v_secret ->> 'role';
+      if v_role not in ('mafia', 'doctor', 'detective') then raise exception 'ليس لديك إجراء ليلي'; end if;
+      if v_secret ->> 'actedRound' = v_public ->> 'round' then raise exception 'سجلت إجراءك لهذه الليلة بالفعل'; end if;
+      if coalesce((v_public ->> 'phaseEndsAt')::timestamptz, 'infinity'::timestamptz) <= clock_timestamp() then
+        raise exception 'انتهى وقت الليل';
+      end if;
+      begin v_target := (p_payload ->> 'target')::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
+      if not exists (
+        select 1 from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and p.user_id = v_target
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+      ) then raise exception 'اختر لاعبًا موجودًا وما زال في الجولة'; end if;
+      if v_role = 'mafia' and (
+        v_target = v_uid or v_private -> v_target::text ->> 'role' = 'mafia'
+      ) then raise exception 'المافيا تختار لاعبًا من أهل المدينة'; end if;
+      if v_role = 'detective' and v_target = v_uid then raise exception 'اختر لاعبًا آخر للتحقق منه'; end if;
+
+      v_night := coalesce(v_private -> '_night', '{}'::jsonb);
+      if v_role = 'mafia' then
+        v_mafia_votes := coalesce(v_night -> 'mafiaVotes', '{}'::jsonb);
+        v_night := jsonb_set(v_night, '{mafiaVotes}', v_mafia_votes || jsonb_build_object(v_uid::text, v_target::text), true);
+      elsif v_role = 'doctor' then
+        v_night := jsonb_set(
+          v_night,
+          '{doctorVotes}',
+          coalesce(v_night -> 'doctorVotes', '{}'::jsonb) || jsonb_build_object(v_uid::text, v_target::text),
+          true
+        );
+      else
+        v_night := jsonb_set(
+          v_night,
+          '{detectiveVotes}',
+          coalesce(v_night -> 'detectiveVotes', '{}'::jsonb) || jsonb_build_object(v_uid::text, v_target::text),
+          true
+        );
+        v_secret := jsonb_set(v_secret, '{lastInvestigation}', jsonb_build_object(
+          'round', (v_public ->> 'round')::integer,
+          'target', v_target::text,
+          'role', v_private -> v_target::text ->> 'role'
+        ), true);
+      end if;
+      v_secret := jsonb_set(v_secret, '{actedRound}', to_jsonb((v_public ->> 'round')::integer), true);
+      v_private := jsonb_set(v_private, array[v_uid::text], v_secret, true);
+      v_private := jsonb_set(v_private, '{_night}', v_night, true);
+    else
+      if v_public ->> 'phase' not in ('reveal', 'night', 'morning') then
+        return public.milan_room_snapshot(v_room.room_code);
+      end if;
+      if coalesce((v_public ->> 'phaseEndsAt')::timestamptz, clock_timestamp()) > clock_timestamp() then
+        return public.milan_room_snapshot(v_room.room_code);
+      end if;
+      if v_public ->> 'phase' = 'reveal' then
+        v_public := jsonb_set(v_public, '{phase}', '"night"'::jsonb, true);
+        v_public := jsonb_set(v_public, '{round}', '1'::jsonb, true);
+        v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '20 seconds'), true);
+      elsif v_public ->> 'phase' = 'night' then
+        v_night := coalesce(v_private -> '_night', '{}'::jsonb);
+        v_mafia_votes := coalesce(v_night -> 'mafiaVotes', '{}'::jsonb);
+        v_top := null;
+        v_top_count := null;
+        v_tie := false;
+        select vote_target::uuid, count(*)::integer into v_top, v_top_count
+        from jsonb_each_text(v_mafia_votes) as vote(voter, vote_target)
+        group by vote_target
+        order by count(*) desc
+        limit 1;
+        select count(*) > 1 into v_tie
+        from (
+          select count(*) as votes
+          from jsonb_each_text(v_mafia_votes)
+          group by value
+          having count(*) = v_top_count
+        ) as tied_targets;
+        select exists (
+          select 1 from jsonb_each_text(coalesce(v_night -> 'doctorVotes', '{}'::jsonb)) doctor_vote(actor, target)
+          where target = v_top::text
+        ) into v_protected;
+        v_target := null;
+        if v_top is not null and not coalesce(v_tie, false) and not v_protected then
+          v_target := v_top;
+          v_public := jsonb_set(
+            v_public,
+            '{eliminated}',
+            coalesce(v_public -> 'eliminated', '[]'::jsonb) || to_jsonb(v_target::text),
+            true
+          );
+        end if;
+        v_outcome := case
+          when v_top is null then 'quiet'
+          when coalesce(v_tie, false) then 'tie'
+          when v_protected then 'saved'
+          else 'killed'
+        end;
+        v_mafia_log := coalesce(v_private -> '_mafiaLog', '[]'::jsonb);
+        v_log_entry := jsonb_build_object(
+          'type', 'night',
+          'round', (v_public ->> 'round')::integer,
+          'mafiaVotes', v_mafia_votes,
+          'mafiaTarget', v_top,
+          'doctorVotes', coalesce(v_night -> 'doctorVotes', '{}'::jsonb),
+          'detectiveVotes', coalesce(v_night -> 'detectiveVotes', '{}'::jsonb),
+          'outcome', v_outcome,
+          'killed', v_target
+        );
+        v_private := jsonb_set(v_private, '{_mafiaLog}', v_mafia_log || jsonb_build_array(v_log_entry), true);
+        v_public := jsonb_set(v_public, '{phase}', '"morning"'::jsonb, true);
+        v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '5 seconds'), true);
+        v_public := jsonb_set(v_public, '{morningResult}', jsonb_build_object('type', v_outcome, 'playerId', v_target), true);
+        v_public := v_public - 'voteResult';
+        v_private := v_private - '_night';
+      else
+        select count(*) into v_count
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text);
+        select count(*) into v_active
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+          and v_private -> p.user_id::text ->> 'role' = 'mafia';
+        if v_active = 0 then
+          v_winner := 'town';
+        elsif v_count <= 2 then
+          v_winner := case when v_active >= v_count - v_active then 'mafia' else 'town' end;
+        else
+          v_public := jsonb_set(v_public, '{phase}', '"vote"'::jsonb, true);
+          v_public := jsonb_set(v_public, '{votes}', '{}'::jsonb, true);
+          v_public := v_public - 'phaseEndsAt' - 'morningResult';
+        end if;
       end if;
     end if;
 
   elsif p_action = 'begin_vote' then
     if v_uid <> v_room.host_id then raise exception 'صاحب الغرفة فقط يبدأ التصويت'; end if;
-    if (v_room.game_id = 'mafia' and v_public ->> 'phase' <> 'day')
-      or (v_room.game_id = 'outsider' and v_public ->> 'phase' <> 'discussion')
-      or v_room.game_id not in ('mafia', 'outsider') then
+    if v_room.game_id = 'mafia' then
+      raise exception 'النهار ينتقل للتصويت بعد انتهاء المؤقت أو موافقة الجميع على التخطي';
+    end if;
+    if v_room.game_id <> 'outsider' or v_public ->> 'phase' <> 'discussion' then
       raise exception 'لا يمكن بدء التصويت الآن';
     end if;
-    v_public := jsonb_set(jsonb_set(v_public,'{phase}','"vote"'::jsonb,true),'{votes}','{}'::jsonb,true);
-    if v_room.game_id = 'mafia' then v_public := v_public - 'dayEliminated'; end if;
+    v_public := jsonb_set(
+      jsonb_set(
+        jsonb_set(v_public,'{phase}','"vote"'::jsonb,true),
+        '{votes}','{}'::jsonb,true
+      ),
+      '{phaseEndsAt}',
+      to_jsonb(clock_timestamp() + interval '15 seconds'),
+      true
+    );
+
+  elsif p_action = 'outsider_timeout' then
+    if v_room.game_id <> 'outsider' then raise exception 'هذا المؤقت مخصص للعبة برا السالفة'; end if;
+    if v_public ->> 'phase' not in ('dealing', 'vote') then
+      return public.milan_room_snapshot(v_room.room_code);
+    end if;
+    if coalesce((v_public ->> 'phaseEndsAt')::timestamptz, clock_timestamp()) > clock_timestamp() then
+      return public.milan_room_snapshot(v_room.room_code);
+    end if;
+    if v_public ->> 'phase' = 'dealing' then
+      v_public := jsonb_set(v_public, '{phase}', '"discussion"'::jsonb, true);
+      v_public := v_public - 'phaseEndsAt';
+    else
+      v_resolution := public.milan_resolve_outsider_vote(v_public, v_private);
+      v_public := v_resolution -> 'public';
+      v_winner := v_resolution ->> 'winner';
+    end if;
 
   elsif p_action = 'vote' then
     if v_public ->> 'phase' <> 'vote' then raise exception 'التصويت غير مفتوح'; end if;
-    begin v_target := (p_payload ->> 'target')::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
-    if not exists (select 1 from public.milan_room_players where room_id=v_room.room_id and user_id=v_target) or v_target=v_uid then raise exception 'اختر لاعباً آخر في الغرفة'; end if;
-    if v_room.game_id = 'mafia' and (
-      coalesce(v_public -> 'eliminated','[]'::jsonb) ? v_uid::text
-      or coalesce(v_public -> 'eliminated','[]'::jsonb) ? v_target::text
-    ) then raise exception 'اللاعب المقصي لا يصوت ولا يمكن التصويت عليه'; end if;
+    if v_room.game_id = 'outsider'
+      and coalesce((v_public ->> 'phaseEndsAt')::timestamptz, clock_timestamp()) <= clock_timestamp() then
+      raise exception 'انتهى وقت التصويت';
+    end if;
     if v_public -> 'votes' ? v_uid::text then raise exception 'لقد صوّت بالفعل'; end if;
-    v_votes := coalesce(v_public -> 'votes','{}'::jsonb) || jsonb_build_object(v_uid::text,v_target::text);
-    v_public := jsonb_set(v_public,'{votes}',v_votes,true);
-    select count(*) into v_count from public.milan_room_players p
-    where p.room_id=v_room.room_id and (v_room.game_id <> 'mafia' or not (coalesce(v_public -> 'eliminated','[]'::jsonb) ? p.user_id::text));
-    if jsonb_object_length(v_votes) >= v_count then
-      select vote_target::uuid, count(*)::integer into v_top,v_top_count
-      from jsonb_each_text(v_votes) e(voter,vote_target) group by vote_target order by count(*) desc limit 1;
-      select count(*) > 1 into v_tie
-      from (select count(*) as votes from jsonb_each_text(v_votes) group by value having count(*) = v_top_count) t;
-      if v_room.game_id = 'outsider' then
-        if v_tie then
-          v_public := jsonb_set(jsonb_set(v_public,'{phase}','"discussion"'::jsonb,true),'{votes}','{}'::jsonb,true);
-          v_public := jsonb_set(v_public,'{round}',to_jsonb(coalesce((v_public ->> 'round')::integer,1)+1),true);
-        elsif exists (
-          select 1 from jsonb_each(v_private) member
-          where member.key = v_top::text and coalesce((member.value ->> 'spy')::boolean,false)
-        ) then
-          v_public := jsonb_set(v_public,'{phase}','"spy_guess"'::jsonb,true);
-          v_public := jsonb_set(v_public,'{guessingSpy}',to_jsonb(v_top::text),true);
-        else
-          v_winner := 'spy';
-        end if;
-      elsif v_room.game_id = 'mafia' then
-        if v_tie then
-          v_public := jsonb_set(jsonb_set(v_public,'{phase}','"day"'::jsonb,true),'{votes}','{}'::jsonb,true);
-        else
-          v_public := jsonb_set(v_public,'{eliminated}',coalesce(v_public -> 'eliminated','[]'::jsonb) || to_jsonb(v_top::text),true);
+    if v_room.game_id = 'mafia' then
+      if coalesce(v_public -> 'eliminated', '[]'::jsonb) ? v_uid::text then
+        raise exception 'اللاعب المقصى لا يشارك في التصويت';
+      end if;
+      v_target_text := trim(coalesce(p_payload ->> 'target', ''));
+      if v_target_text <> 'skip' then
+        begin v_target := v_target_text::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
+        if v_target = v_uid
+          or not exists (
+            select 1 from public.milan_room_players p
+            where p.room_id = v_room.room_id
+              and p.user_id = v_target
+              and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
+              and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+          ) then raise exception 'اختر لاعبًا آخر ما زال في الجولة'; end if;
+      end if;
+      v_votes := coalesce(v_public -> 'votes', '{}'::jsonb) || jsonb_build_object(v_uid::text, v_target_text);
+      v_public := jsonb_set(v_public, '{votes}', v_votes, true);
+      select count(*) into v_count
+      from public.milan_room_players p
+      where p.room_id = v_room.room_id
+        and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text);
+      select count(*) into v_active_count from jsonb_object_keys(v_votes);
+      if v_active_count >= v_count then
+        select vote_target, count(*)::integer into v_target_text, v_top_count
+        from jsonb_each_text(v_votes) as vote(voter, vote_target)
+        group by vote_target
+        order by count(*) desc
+        limit 1;
+        select count(*) > 1 into v_tie
+        from (
+          select count(*) as votes
+          from jsonb_each_text(v_votes)
+          group by value
+          having count(*) = v_top_count
+        ) as tied_targets;
+        if not coalesce(v_tie, false) and v_target_text <> 'skip' then
+          v_target := v_target_text::uuid;
           v_public := jsonb_set(
             v_public,
-            array['roleReveals', v_top::text],
-            to_jsonb(v_private -> v_top::text ->> 'role'),
+            '{eliminated}',
+            coalesce(v_public -> 'eliminated', '[]'::jsonb) || to_jsonb(v_target::text),
             true
           );
-          v_public := jsonb_set(v_public, '{dayEliminated}', to_jsonb(v_top::text), true);
-          select count(*) into v_count from public.milan_room_players p
-          where p.room_id=v_room.room_id and not (coalesce(v_public -> 'eliminated','[]'::jsonb) ? p.user_id::text);
-          select count(*) into v_active from public.milan_room_players p
-          where p.room_id=v_room.room_id and not (coalesce(v_public -> 'eliminated','[]'::jsonb) ? p.user_id::text)
-            and v_private -> p.user_id::text ->> 'role' = 'mafia';
-          if v_active = 0 then
-            v_winner := 'town';
-          elsif v_active >= v_count - v_active then
-            v_winner := 'mafia';
-          else
-            v_public := jsonb_set(v_public,'{phase}','"night"'::jsonb,true);
-            v_public := jsonb_set(v_public,'{round}',to_jsonb(coalesce((v_public ->> 'round')::integer,1)+1),true);
-            v_public := jsonb_set(v_public,'{votes}','{}'::jsonb,true);
-            v_public := jsonb_set(v_public,'{nightEliminated}','null'::jsonb,true);
-            v_private := v_private - '_night';
-          end if;
+        else
+          v_target := null;
         end if;
+        v_outcome := case
+          when coalesce(v_tie, false) then 'tie'
+          when v_target_text = 'skip' then 'skipped'
+          else 'eliminated'
+        end;
+        v_mafia_log := coalesce(v_private -> '_mafiaLog', '[]'::jsonb);
+        v_log_entry := jsonb_build_object(
+          'type', 'day_vote',
+          'round', coalesce((v_public ->> 'round')::integer, 1),
+          'votes', v_votes,
+          'eliminated', v_target,
+          'outcome', v_outcome
+        );
+        v_private := jsonb_set(v_private, '{_mafiaLog}', v_mafia_log || jsonb_build_array(v_log_entry), true);
+        if v_outcome = 'tie' then
+          v_public := jsonb_set(v_public, '{voteResult}', '"tie"'::jsonb, true);
+        end if;
+        select count(*) into v_count
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text);
+        select count(*) into v_active
+        from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and not (coalesce(v_public -> 'eliminated', '[]'::jsonb) ? p.user_id::text)
+          and v_private -> p.user_id::text ->> 'role' = 'mafia';
+        if v_active = 0 then
+          v_winner := 'town';
+        elsif v_count <= 2 then
+          v_winner := case when v_active >= v_count - v_active then 'mafia' else 'town' end;
+        else
+          v_public := jsonb_set(v_public, '{phase}', '"night"'::jsonb, true);
+          v_public := jsonb_set(v_public, '{round}', to_jsonb(coalesce((v_public ->> 'round')::integer, 1) + 1), true);
+          v_public := jsonb_set(v_public, '{phaseEndsAt}', to_jsonb(clock_timestamp() + interval '20 seconds'), true);
+          v_public := jsonb_set(v_public, '{votes}', '{}'::jsonb, true);
+          v_public := v_public - 'morningResult';
+          v_private := v_private - '_night';
+        end if;
+      end if;
+    else
+      begin v_target := (p_payload ->> 'target')::uuid; exception when others then raise exception 'اللاعب المحدد غير صالح'; end;
+      if not exists (
+        select 1 from public.milan_room_players p
+        where p.room_id = v_room.room_id
+          and p.user_id = v_target
+          and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text)
+      )
+        or v_target = v_uid then raise exception 'اختر لاعباً آخر في الغرفة'; end if;
+      v_votes := coalesce(v_public -> 'votes', '{}'::jsonb) || jsonb_build_object(v_uid::text, v_target::text);
+      v_public := jsonb_set(v_public, '{votes}', v_votes, true);
+      select count(*) into v_count
+      from public.milan_room_players p
+      where p.room_id = v_room.room_id
+        and not (coalesce(v_public -> 'kicked', '[]'::jsonb) ? p.user_id::text);
+      select count(*) into v_active_count from jsonb_object_keys(v_votes);
+      if v_active_count >= v_count then
+        v_resolution := public.milan_resolve_outsider_vote(v_public, v_private);
+        v_public := v_resolution -> 'public';
+        v_winner := v_resolution ->> 'winner';
       end if;
     end if;
 
@@ -791,6 +1305,12 @@ begin
       or v_public ->> 'guessingSpy' <> v_uid::text
       or not coalesce((v_secret ->> 'spy')::boolean,false) then
       raise exception 'اللاعب المخوّل فقط يخمن الكلمة';
+    end if;
+    if not coalesce(
+      (v_private -> '_meta' -> 'wordOptions') ? trim(coalesce(p_payload ->> 'word', '')),
+      false
+    ) then
+      raise exception 'اختر واحدة من الكلمات الأربع المعروضة';
     end if;
     v_key := v_private -> '_meta' ->> 'word';
     if lower(trim(coalesce(p_payload ->> 'word',''))) = lower(trim(coalesce(v_key,''))) then
@@ -966,6 +1486,7 @@ revoke all on function public.milan_edit_distance(text,text) from public, anon, 
 revoke all on function public.milan_answer_matches(text,jsonb) from public, anon, authenticated;
 revoke all on function public.milan_finish_room(uuid,text) from public, anon, authenticated;
 revoke all on function public.milan_room_snapshot(text) from public, anon;
+revoke all on function public.milan_resolve_outsider_vote(jsonb,jsonb) from public, anon, authenticated;
 revoke all on function public.milan_room_command(text,text,text,integer,text,jsonb) from public, anon;
 grant execute on function public.milan_room_snapshot(text) to authenticated;
 grant execute on function public.milan_room_command(text,text,text,integer,text,jsonb) to authenticated;
