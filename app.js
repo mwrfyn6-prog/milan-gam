@@ -19,6 +19,7 @@ const profileXp = document.querySelector("#profile-xp");
 const profileAvatar = document.querySelector("#profile-avatar");
 const profileAvatarFallback = document.querySelector("#profile-avatar-fallback");
 const leaderboardList = document.querySelector("#leaderboard-list");
+const themeToggle = document.querySelector("#theme-toggle");
 const supabaseFactory = window.supabase && window.supabase.createClient;
 const config = window.MILAN_SUPABASE_CONFIG;
 const supabaseClient =
@@ -34,6 +35,33 @@ window.MilanSupabaseClient = supabaseClient;
 let currentSession = null;
 let currentProfile = null;
 let selectedGame = null;
+
+function setTheme(theme) {
+  const isDark = theme === "dark";
+  document.body.dataset.theme = isDark ? "dark" : "light";
+  themeToggle.querySelector(".theme-toggle-icon").textContent = isDark ? "☾" : "☼";
+  const label = isDark ? "تفعيل الوضع الفاتح" : "تفعيل الوضع الداكن";
+  themeToggle.setAttribute("aria-label", label);
+  themeToggle.title = label;
+}
+
+let savedTheme = null;
+try {
+  savedTheme = window.localStorage.getItem("milan-theme");
+} catch (error) {
+  console.warn("تعذر قراءة إعداد المظهر المحفوظ.", error);
+}
+setTheme(savedTheme === "dark" ? "dark" : "light");
+
+themeToggle.addEventListener("click", () => {
+  const nextTheme = document.body.dataset.theme === "dark" ? "light" : "dark";
+  setTheme(nextTheme);
+  try {
+    window.localStorage.setItem("milan-theme", nextTheme);
+  } catch (error) {
+    console.warn("تعذر حفظ إعداد المظهر.", error);
+  }
+});
 
 document.querySelector("#year").textContent = String(new Date().getFullYear());
 
