@@ -18,17 +18,23 @@
     <link id="room-stylesheet" rel="stylesheet" href="room.css" media="not all" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
     <script src="supabase-config.js"></script>
+    <script src="discord-emojis.js" defer></script>
     <script src="app.js" defer></script>
+    <script src="roles.js" defer></script>
+    <script src="suggestions.js" defer></script>
+    <script src="suggestion-templates.js" defer></script>
+    <script src="milan-rules.js" defer></script>
+    <script src="discord-channels.js" defer></script>
     <script src="room.js" defer></script>
   </head>
   <body>
     <header class="site-header">
-      <a class="brand" href="#" aria-label="Milan، الصفحة الرئيسية">
+      <a class="brand" href="https://discord.gg/EfysQMkMwG" target="_blank" rel="noopener noreferrer" aria-label="الانضمام إلى سيرفر Milan في Discord">
         <span class="brand-mark" aria-hidden="true">✦</span>
         <span>MILAN<span class="brand-dot">.</span></span>
       </a>
       <nav class="main-nav" aria-label="القائمة الرئيسية">
-        <a class="nav-link active" href="#games">الألعاب</a>
+        <button class="nav-link nav-games-button active" id="nav-games-button" type="button">الألعاب</button>
         <a class="nav-link" href="#about">عن Milan</a>
       </nav>
       <div class="header-actions">
@@ -37,36 +43,224 @@
         </button>
         <button class="discord-button" id="discord-login" type="button">دخول Discord</button>
         <div class="profile-bar" id="profile-bar" hidden>
-          <span class="avatar-shell profile-avatar">
-            <img id="profile-avatar" alt="" referrerpolicy="no-referrer" />
-            <span id="profile-avatar-fallback" aria-hidden="true">م</span>
-          </span>
-          <span id="profile-name"></span>
+          <button class="profile-toggle" id="profile-toggle" type="button" aria-label="قائمة الحساب" aria-expanded="false" aria-controls="profile-menu">
+            <span class="avatar-shell profile-avatar">
+              <img id="profile-avatar" alt="" referrerpolicy="no-referrer" />
+              <span id="profile-avatar-fallback" aria-hidden="true">م</span>
+            </span>
+          </button>
           <strong><span id="profile-xp">0</span> XP</strong>
-          <button id="discord-logout" type="button" aria-label="تسجيل الخروج">خروج</button>
+          <div class="profile-menu" id="profile-menu" hidden>
+            <button id="discord-logout" type="button">تسجيل الخروج</button>
+          </div>
         </div>
-        <a class="header-cta" href="#games">اختر لعبة <span aria-hidden="true">←</span></a>
+        <button class="header-cta" id="open-games-screen" type="button">اختر لعبة <span aria-hidden="true">←</span></button>
+        <button class="header-cta leaderboard-header-button" id="open-leaderboard-screen" type="button">المتصدرين</button>
+        <button class="header-cta leaderboard-header-button" id="open-suggestion" type="button">اقتراح</button>
+        <button class="milan-menu-button" id="milan-menu-button" type="button" aria-label="فتح قائمة m" aria-controls="milan-side-drawer" aria-expanded="false" hidden>m</button>
       </div>
     </header>
+
+    <div class="milan-drawer-backdrop" id="milan-drawer-backdrop" hidden></div>
+    <aside class="milan-side-drawer" id="milan-side-drawer" role="dialog" aria-modal="true" aria-label="قائمة m" aria-hidden="true" dir="rtl" hidden>
+      <div class="milan-drawer-heading">
+        <div>
+          <span class="section-kicker">قائمة m</span>
+          <h2>مركز Milan</h2>
+        </div>
+        <div class="milan-drawer-heading-actions">
+          <button class="milan-drawer-close" id="milan-drawer-close" type="button" aria-label="إغلاق القائمة">×</button>
+        </div>
+      </div>
+
+      <nav class="milan-drawer-section" aria-label="اختصارات">
+        <details open>
+          <summary>اختصارات</summary>
+          <div class="milan-shelf-content">
+            <button id="drawer-open-games" type="button"><span>الألعاب</span><span aria-hidden="true">←</span></button>
+            <button id="drawer-open-leaderboard" type="button"><span>لوحة المتصدرين</span><span aria-hidden="true">←</span></button>
+            <button id="drawer-open-quick-join" type="button"><span>دخول برمز غرفة</span><span aria-hidden="true">←</span></button>
+            <button id="manage-discord-roles" type="button" hidden><span>إدارة الرتب</span><span aria-hidden="true">←</span></button>
+          </div>
+        </details>
+      </nav>
+
+      <section class="milan-drawer-section" id="milan-rules-shelf" hidden>
+        <details open>
+          <summary>قوانين ميلان</summary>
+          <button type="button" id="milan-rules-add" class="milan-drawer-edit">+ إضافة مربع</button>
+          <div class="milan-shelf-content" id="milan-rules-manage"></div>
+          <p id="milan-rules-manage-status" role="status"></p>
+        </details>
+      </section>
+
+      <section class="milan-drawer-section" id="discord-channels-shelf" hidden>
+        <details open>
+          <summary>رومات قد تهمك</summary>
+          <button type="button" id="discord-channel-add" class="milan-drawer-edit">+ إضافة روم</button>
+          <div class="milan-shelf-content" id="discord-channel-manage"></div>
+          <p id="discord-channel-manage-status" role="status"></p>
+        </details>
+      </section>
+
+      <section class="milan-drawer-section" id="legacy-important-shelf" hidden>
+        <details open>
+          <summary>أشياء مهمة</summary>
+          <button type="button" id="milan-important-add" class="milan-drawer-edit" hidden>إضافة خبر</button>
+          <div class="milan-shelf-content" id="milan-important-list"></div>
+        </details>
+      </section>
+
+      <section class="milan-drawer-section" id="suggestions-shelf" hidden>
+        <details id="suggestions-details">
+          <summary>الاقتراحات</summary>
+          <div id="suggestion-template-list" class="suggestion-template-list"></div>
+          <p id="suggestion-template-status" role="status"></p>
+          <button type="button" id="suggestions-refresh">تحديث الاقتراحات</button>
+          <div id="suggestions-list"></div>
+          <button type="button" id="suggestions-more" hidden>عرض المزيد</button>
+          <p id="suggestions-list-status" role="status"></p>
+        </details>
+      </section>
+
+      <section class="milan-drawer-section milan-notes">
+        <h3>ملاحظات</h3>
+        <ul id="milan-notes-list"></ul>
+        <button type="button" id="milan-notes-edit" class="milan-drawer-edit" hidden>تعديل الملاحظات</button>
+      </section>
+    </aside>
+
+    <dialog class="milan-editor-dialog" id="discord-channel-dialog" aria-labelledby="discord-channel-editor-title">
+      <form class="milan-drawer-editor" id="discord-channel-form">
+        <h2 id="discord-channel-editor-title">إضافة روم</h2>
+        <label for="discord-channel-title">عنوان البطاقة</label>
+        <input id="discord-channel-title" type="text" maxlength="100" required />
+        <label for="discord-channel-name">اسم الروم الظاهر على الرابط</label>
+        <input id="discord-channel-name" type="text" maxlength="100" required />
+        <label for="discord-channel-color">لون زر الروم</label>
+        <input id="discord-channel-color" type="color" value="#5865f2" />
+        <label for="discord-channel-id">معرّف الروم أو رابط الروم في Discord</label>
+        <input id="discord-channel-id" type="text" maxlength="250" required placeholder="ID الروم أو رابط discord.com/channels/..." />
+        <label for="discord-channel-description">شرح الروم</label>
+        <textarea id="discord-channel-description" rows="3" maxlength="500" required></textarea>
+        <p id="discord-channel-editor-status" role="status"></p>
+        <div class="milan-drawer-editor-actions">
+          <button type="submit" class="milan-drawer-save">حفظ</button>
+          <button type="button" id="discord-channel-delete">حذف الروم</button>
+          <button type="button" id="discord-channel-cancel">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="milan-editor-dialog" id="milan-rules-dialog" aria-labelledby="milan-rules-editor-title">
+      <form class="milan-drawer-editor" id="milan-rules-form">
+        <h2 id="milan-rules-editor-title">تعديل مربع القوانين</h2>
+        <label for="milan-rules-title">عنوان المربع</label>
+        <input id="milan-rules-title" type="text" maxlength="100" required />
+        <input id="milan-rules-card-color" type="hidden" />
+        <input id="milan-rules-row-color" type="hidden" />
+        <div class="milan-rules-colors">
+          <label>لون العنوان <input id="milan-rules-title-color" type="color" /></label>
+          <label>لون نص القوانين <input id="milan-rules-text-color" type="color" /></label>
+          <label>لون الأرقام <input id="milan-rules-number-color" type="color" /></label>
+        </div>
+        <small>خلفيات المربعات شفافة في هذا التصميم؛ ألوان الخلفية السابقة محفوظة.</small>
+        <strong>القوانين</strong>
+        <div id="milan-rules-inputs" class="milan-rules-inputs"></div>
+        <button type="button" id="milan-rules-add-line">+ إضافة قانون</button>
+        <p id="milan-rules-editor-status" role="status"></p>
+        <div class="milan-drawer-editor-actions">
+          <button type="submit" class="milan-drawer-save">حفظ</button>
+          <button type="button" id="milan-rules-delete">حذف المربع</button>
+          <button type="button" id="milan-rules-cancel">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="milan-editor-dialog" id="suggestion-template-dialog" aria-labelledby="suggestion-template-title">
+      <form class="milan-drawer-editor" id="suggestion-template-form">
+        <h2 id="suggestion-template-title"></h2>
+        <label for="suggestion-template-format">شكل الرسالة</label>
+        <select id="suggestion-template-format"><option value="embed">إيمبد</option><option value="text">رسالة نصية</option></select>
+        <label for="suggestion-template-heading">عنوان الإيمبد</label>
+        <input id="suggestion-template-heading" type="text" maxlength="256" />
+        <label for="suggestion-template-body">نص الرسالة</label>
+        <div class="suggestion-format-toolbar" role="toolbar" aria-label="تنسيق نص Discord">
+          <button type="button" data-wrap="**" title="عريض"><b>B</b></button>
+          <button type="button" data-wrap="*" title="مائل"><i>I</i></button>
+          <button type="button" data-wrap="__" title="تحته خط"><u>U</u></button>
+          <button type="button" data-wrap="~~" title="يتوسطه خط"><s>S</s></button>
+          <button type="button" data-format="quote" title="اقتباس">❝</button>
+          <button type="button" data-wrap="`" title="كود">&lt;/&gt;</button>
+          <button type="button" data-wrap="||" title="حرق">◉</button>
+        </div>
+        <textarea id="suggestion-template-body" rows="5" maxlength="1500" required></textarea>
+        <div class="suggestion-shortcuts">
+          <button type="button" id="suggestion-mention-user">منشن صاحب الاقتراح</button>
+          <button type="button" id="suggestion-mention-everyone">@everyone</button>
+          <label for="suggestion-channel-id">معرّف الروم</label>
+          <input id="suggestion-channel-id" inputmode="numeric" placeholder="الصق ID الروم" />
+          <button type="button" id="suggestion-mention-channel">إضافة الروم</button>
+          <label for="suggestion-link-url">رابط السيرفر أو رابط آخر</label>
+          <input id="suggestion-link-url" type="url" placeholder="https://" />
+          <button type="button" id="suggestion-insert-link">إضافة الرابط</button>
+        </div>
+        <small>المنشن داخل الإيمبد للعرض فقط، و@everyone في الخاص لا ينبه السيرفر.</small>
+        <label for="suggestion-template-color">لون شريط الإيمبد الأيسر</label>
+        <input id="suggestion-template-color" type="color" />
+        <label for="suggestion-template-footer">تذييل الإيمبد</label>
+        <input id="suggestion-template-footer" type="text" maxlength="512" />
+        <label for="suggestion-template-image">صورة الإيمبد (اختيارية، حتى 4 ميجابايت)</label>
+        <input id="suggestion-template-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" />
+        <label for="suggestion-template-image-mode">مكان الصورة</label>
+        <select id="suggestion-template-image-mode"><option value="image">صورة كبيرة</option><option value="thumbnail">صورة صغيرة</option></select>
+        <button type="button" id="suggestion-template-image-remove">إزالة الصورة</button>
+        <small>الصور المرفوعة متاحة لأي شخص لديه رابطها. لا تُرسل الصورة عند اختيار رسالة نصية.</small>
+        <strong>معاينة تقريبية للرسالة</strong>
+        <div class="suggestion-dm-preview" id="suggestion-template-preview"></div>
+        <p id="suggestion-template-editor-status" role="status"></p>
+        <div class="milan-drawer-editor-actions">
+          <button type="submit" class="milan-drawer-save">حفظ</button>
+          <button type="button" id="suggestion-template-cancel">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="milan-editor-dialog" id="milan-important-dialog" aria-labelledby="milan-important-dialog-title">
+      <form class="milan-drawer-editor" id="milan-drawer-editor">
+        <h2 id="milan-important-dialog-title">تعديل الخبر</h2>
+        <div id="milan-important-editor-list" class="milan-important-editor-list"></div>
+        <p id="milan-drawer-editor-status" role="status"></p>
+        <div class="milan-drawer-editor-actions">
+          <button type="submit" class="milan-drawer-save">حفظ</button>
+          <button type="button" id="milan-drawer-editor-cancel">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="milan-editor-dialog" id="milan-notes-dialog" aria-labelledby="milan-notes-dialog-title">
+      <form class="milan-drawer-editor" id="milan-notes-editor">
+        <h2 id="milan-notes-dialog-title">تعديل الملاحظات</h2>
+        <label for="milan-notes-input">ملاحظات</label>
+        <textarea id="milan-notes-input" rows="5" maxlength="3000" placeholder="ملاحظة في سطر&#10;ملاحظة ثانية في سطر"></textarea>
+        <p id="milan-notes-editor-status" role="status"></p>
+        <div class="milan-drawer-editor-actions">
+          <button type="submit" class="milan-drawer-save">حفظ</button>
+          <button type="button" id="milan-notes-editor-cancel">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
 
     <main id="home-content">
       <section class="hero" id="about">
         <div class="hero-copy">
-          <div class="eyebrow"><span class="live-dot"></span> جمعتكم تبدأ من هنا</div>
           <h1 class="hero-word" dir="ltr" aria-label="MILAN">
             <span>M</span><span class="web-letter">I<svg class="letter-web" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 50 50 2M50 50 98 50M50 50 50 98M50 50 2 50M50 50 84 16M50 50 84 84M50 50 16 84M50 50 16 16M25 25Q50 34 75 25M25 75Q50 66 75 75M25 25Q34 50 25 75M75 25Q66 50 75 75M14 14Q50 28 86 14M14 86Q50 72 86 86M14 14Q28 50 14 86M86 14Q72 50 86 86" /></svg></span><span>L</span><span>A</span><span>N</span>
           </h1>
-          <h2 class="hero-arabic">اللعب يحلى <span>بجمعتكم.</span></h2>
-          <p>
-            مكان واحد يجمع ألعابكم المفضلة، يقرّبكم من بعض ويشعل جوّ التحدي.
-            اختاروا اللعبة وخلو الباقي علينا.
-          </p>
-          <a class="primary-button" href="#games">
-            اكتشف الألعاب <span aria-hidden="true">←</span>
-          </a>
-          <div class="hero-note">
-            <span class="note-avatars" aria-hidden="true"><i>م</i><i>ل</i><i>ن</i></span>
-            <span>أحلى اللحظات تبدأ مع الأصحاب</span>
+          <div class="hero-welcome">
+            <h2>مــرحــبـاً بــــك</h2>
+            <p>مرحبا بك في موقع التابع ل سيرفر milan حين هاذا موقع مخصص بشكل تعريفي و ايضا يضم فعاليات و مسابقات ومستقبلاً بأذن الله سيضم متجر توضع فيه خدمات برمجة لذا كن على جاهزية</p>
+            <p class="hero-welcome-closing">ونــتـمـنـي لـك يـوم سـعـيـدا ً</p>
           </div>
         </div>
         <div class="hero-web hero-web-corner" aria-hidden="true">
@@ -74,10 +268,81 @@
         </div>
         <div class="hanging-spider spider-one" aria-hidden="true"><span class="spider-thread"></span><svg viewBox="0 0 60 60"><g><path d="M22 23 10 14 4 17M20 28 8 25 2 30M21 33 9 37 5 44M24 37 16 48 17 55M38 23 50 14 56 17M40 28 52 25 58 30M39 33 51 37 55 44M36 37 44 48 43 55M30 19V10M30 40v9"/></g><ellipse cx="30" cy="27" rx="8" ry="10"/><circle cx="30" cy="39" r="5"/></svg></div>
         <div class="hanging-spider spider-two" aria-hidden="true"><span class="spider-thread"></span><svg viewBox="0 0 60 60"><g><path d="M22 23 10 14 4 17M20 28 8 25 2 30M21 33 9 37 5 44M24 37 16 48 17 55M38 23 50 14 56 17M40 28 52 25 58 30M39 33 51 37 55 44M36 37 44 48 43 55M30 19V10M30 40v9"/></g><ellipse cx="30" cy="27" rx="8" ry="10"/><circle cx="30" cy="39" r="5"/></svg></div>
-        <div class="hero-caption"><span></span> سهرتكم صارت أحلى <span></span></div>
       </section>
 
-      <section class="games-section" id="games">
+      <section class="milan-rules-section" id="milan-rules-section" aria-labelledby="milan-rules-title-public">
+        <div class="section-heading"><div><span class="section-kicker">مجتمعنا</span><h2 id="milan-rules-title-public">قوانين ميلان</h2></div></div>
+        <div class="milan-rules-panel">
+          <div class="milan-rules-grid" id="milan-rules-grid"></div>
+          <p id="milan-rules-status" role="status"></p>
+        </div>
+      </section>
+
+      <section class="discord-channels-section" aria-labelledby="discord-channels-title">
+        <div class="section-heading"><div><span class="section-kicker">دليلك في السيرفر</span><h2 id="discord-channels-title">رومات قد تهمك</h2></div></div>
+        <div class="discord-channels-panel">
+          <div id="discord-channels-grid" class="discord-channels-grid"></div>
+          <p id="discord-channels-status" role="status"></p>
+        </div>
+      </section>
+
+      <section class="milan-announcements" id="milan-announcements" aria-labelledby="milan-announcements-title" hidden>
+        <div class="section-heading">
+          <div>
+            <span class="section-kicker">آخر الأخبار</span>
+            <h2 id="milan-announcements-title">أشياء مهمة في Milan</h2>
+          </div>
+        </div>
+        <div id="important-preview-tools" class="important-preview-tools" hidden>
+          <span>اسحب الزاوية البنفسجية لتغيير حجم البطاقة.</span>
+          <button type="button" id="important-preview-return">العودة للمحرر</button>
+        </div>
+        <div class="milan-announcement-grid" id="milan-announcement-grid"></div>
+      </section>
+
+      <div class="games-screen-backdrop" id="games-screen-backdrop" hidden></div>
+      <div class="leaderboard-screen-backdrop" id="leaderboard-screen-backdrop" hidden></div>
+      <section class="leaderboard-screen" id="leaderboard" aria-label="لوحة المتصدرين" aria-hidden="true" hidden>
+        <button class="leaderboard-screen-close" id="leaderboard-screen-close" type="button" aria-label="إغلاق لوحة المتصدرين">×</button>
+        <div class="section-heading">
+          <div><span class="section-kicker">أبطال Milan</span><h2>لوحة المتصدرين</h2></div>
+          <span class="leaderboard-caption">النقاط تزيد مع كل فوز</span>
+        </div>
+        <ol class="leaderboard-list" id="leaderboard-list">
+          <li class="leaderboard-placeholder">سجّل دخولك وابدأ اللعب لتظهر النتائج هنا.</li>
+        </ol>
+      </section>
+
+      <section class="discord-roles-section" id="discord-roles" aria-labelledby="discord-roles-title">
+        <div class="section-heading">
+          <div>
+            <span class="section-kicker">أبطال الديسكورد</span>
+            <h2 id="discord-roles-title">الرولات والأعضاء</h2>
+          </div>
+        </div>
+        <form class="role-editor" id="role-editor" hidden>
+          <p>اسحب الرتب والأعضاء لترتيبهم. غيّر عرض كل رتبة من مقبضها الأيسر أو مقاسها من الزاوية البنفسجية. التغييرات للموقع فقط.</p>
+          <div class="role-editor-controls">
+            <label>الرتب في الصف <input name="columns" type="number" min="1" max="12" value="3" required></label>
+            <label>عرض الرتب الجماعي (0 تلقائي) <input name="cardWidth" type="number" min="0" max="1200" value="0" required></label>
+            <label>ارتفاع الرتب الجماعي (0 تلقائي) <input name="cardHeight" type="number" min="0" max="2000" value="0" required></label>
+            <label>الأعضاء في الصف <input name="memberColumns" type="number" min="1" max="12" value="1" required></label>
+            <label>عرض الأعضاء (0 تلقائي) <input name="memberWidth" type="number" min="0" max="1200" value="0" required></label>
+            <label>ارتفاع الأعضاء <input name="memberHeight" type="number" min="32" max="1000" value="38" required></label>
+          </div>
+          <p id="role-editor-status" role="status"></p>
+          <div class="role-editor-actions">
+            <button type="submit">حفظ التغييرات</button>
+            <button type="button" id="role-editor-cancel">إلغاء</button>
+          </div>
+        </form>
+        <div class="discord-role-grid" id="discord-role-grid">
+          <p class="discord-roles-status" id="discord-roles-status">جارٍ تجهيز مزامنة رولات السيرفر عبر Milan Bot...</p>
+        </div>
+      </section>
+
+      <section class="games-section" id="games" aria-label="قائمة الألعاب" aria-hidden="true" hidden>
+        <button class="games-screen-close" id="games-screen-close" type="button" aria-label="إغلاق قائمة الألعاب">×</button>
         <div class="section-heading">
           <div>
             <span class="section-kicker">وش جوّكم اليوم؟</span>
@@ -167,15 +432,6 @@
         <p class="empty-state" id="empty-state" hidden>ما لقينا لعبة بهذا الاسم، جرّبوا كلمة ثانية.</p>
       </section>
 
-      <section class="leaderboard-section" id="leaderboard">
-        <div class="section-heading">
-          <div><span class="section-kicker">أبطال Milan</span><h2>لوحة المتصدرين</h2></div>
-          <span class="leaderboard-caption">النقاط تزيد مع كل فوز</span>
-        </div>
-        <ol class="leaderboard-list" id="leaderboard-list">
-          <li class="leaderboard-placeholder">سجّل دخولك وابدأ اللعب لتظهر النتائج هنا.</li>
-        </ol>
-      </section>
 
     </main>
 
@@ -270,6 +526,19 @@
       <p>اللعب يجمعنا. © <span id="year"></span> Milan</p>
       <a href="#about">للأعلى ↑</a>
     </footer>
+
+    <dialog class="room-dialog suggestion-dialog" id="suggestion-dialog" aria-labelledby="suggestion-title">
+      <button class="dialog-close" id="suggestion-close" type="button" aria-label="إغلاق">×</button>
+      <h2 id="suggestion-title">أرسل اقتراحك</h2>
+      <p>يصل اقتراحك مع اسمك وصورتك إلى إدارة الموقع وروم الاقتراحات في Discord.</p>
+      <button type="button" class="secondary-button" id="suggestion-login" hidden>سجّل الدخول عبر Discord</button>
+      <form id="suggestion-form">
+        <label for="suggestion-content">اقتراحك</label>
+        <textarea id="suggestion-content" rows="5" maxlength="1500" required placeholder="اكتب اقتراحك هنا"></textarea>
+        <button class="primary-button dialog-submit" type="submit">إرسال الاقتراح</button>
+      </form>
+      <p id="suggestion-status" role="status"></p>
+    </dialog>
 
     <dialog class="room-dialog" id="room-dialog" aria-labelledby="dialog-title">
       <button class="dialog-close" id="dialog-close" type="button" aria-label="إغلاق">×</button>

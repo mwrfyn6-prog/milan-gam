@@ -8,6 +8,202 @@ create table if not exists public.milan_profiles (
 
 alter table public.milan_profiles add column if not exists avatar_url text;
 
+create table if not exists public.milan_role_display_settings (
+  id integer primary key check (id = 1),
+  settings jsonb not null default '{}'::jsonb check (jsonb_typeof(settings) = 'object'),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.milan_role_display_settings enable row level security;
+
+create or replace function public.milan_can_manage_roles()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from auth.identities
+    where user_id = (select auth.uid())
+      and provider = 'discord'
+      and identity_data ->> 'sub' in (
+        '239502294708649986', '732965227787714610', '589553667309568020',
+        '761478412211978240', '900579933556969473', '1545160734655254599'
+      )
+  );
+$$;
+
+revoke all on function public.milan_can_manage_roles() from public, anon;
+grant execute on function public.milan_can_manage_roles() to authenticated;
+
+drop policy if exists "Anyone can view role display settings" on public.milan_role_display_settings;
+create policy "Anyone can view role display settings"
+  on public.milan_role_display_settings for select to anon, authenticated using (true);
+drop policy if exists "Whitelisted users can insert role display settings" on public.milan_role_display_settings;
+create policy "Whitelisted users can insert role display settings"
+  on public.milan_role_display_settings for insert to authenticated
+  with check ((select public.milan_can_manage_roles()));
+drop policy if exists "Whitelisted users can update role display settings" on public.milan_role_display_settings;
+create policy "Whitelisted users can update role display settings"
+  on public.milan_role_display_settings for update to authenticated
+  using ((select public.milan_can_manage_roles()))
+  with check ((select public.milan_can_manage_roles()));
+revoke all on public.milan_role_display_settings from anon, authenticated;
+grant select on public.milan_role_display_settings to anon, authenticated;
+grant insert, update on public.milan_role_display_settings to authenticated;
+
+create table if not exists public.milan_suggestions (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid not null unique,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  discord_id text not null,
+  display_name text not null,
+  avatar_url text not null,
+  content text not null check (char_length(content) between 1 and 1500),
+  delivery_status text not null default 'pending' check (delivery_status in ('pending', 'sent', 'failed', 'unknown')),
+  discord_message_id text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.milan_suggestions add column if not exists received_dm_status text not null default 'not_requested'
+  check (received_dm_status in ('not_requested', 'pending', 'sent', 'failed', 'unknown'));
+alter table public.milan_suggestions add column if not exists working_dm_status text not null default 'not_requested'
+  check (working_dm_status in ('not_requested', 'pending', 'sent', 'failed', 'unknown'));
+alter table public.milan_suggestions add column if not exists discord_button_added boolean not null default false;
+
+alter table public.milan_suggestions enable row level security;
+drop policy if exists "Whitelisted users can view suggestions" on public.milan_suggestions;
+create policy "Whitelisted users can view suggestions" on public.milan_suggestions
+  for select to authenticated using ((select public.milan_can_manage_roles()));
+revoke all on public.milan_suggestions from public, anon, authenticated;
+grant select on public.milan_suggestions to authenticated;
+
+create table if not exists public.milan_suggestion_dm_templates (
+  kind text primary key check (kind in ('received', 'working')),
+  format text not null check (format in ('text', 'embed')),
+  title text not null default '' check (char_length(title) <= 256),
+  body text not null check (char_length(body) between 1 and 1500 and length(trim(body)) > 0),
+  color integer not null check (color between 0 and 16777215),
+  footer text not null default '' check (char_length(footer) <= 512),
+  updated_at timestamptz not null default now()
+);
+alter table public.milan_suggestion_dm_templates add column if not exists image_path text not null default ''
+  check (image_path = '' or image_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$');
+alter table public.milan_suggestion_dm_templates add column if not exists image_mode text not null default 'image'
+  check (image_mode in ('image', 'thumbnail'));
+insert into public.milan_suggestion_dm_templates (kind, format, title, body, color, footer)
+values
+  ('received', 'embed', 'وصلنا اقتراحك', 'شكرًا لك! وصلنا اقتراحك وسنراجعه.', 7754710, ''),
+  ('working', 'embed', 'جاري العمل على اقتراحك', 'شكرًا لك! بدأنا العمل على اقتراحك.', 7754710, '')
+on conflict (kind) do nothing;
+alter table public.milan_suggestion_dm_templates enable row level security;
+drop policy if exists "Whitelisted users can view DM templates" on public.milan_suggestion_dm_templates;
+create policy "Whitelisted users can view DM templates" on public.milan_suggestion_dm_templates
+  for select to authenticated using ((select public.milan_can_manage_roles()));
+drop policy if exists "Whitelisted users can update DM templates" on public.milan_suggestion_dm_templates;
+create policy "Whitelisted users can update DM templates" on public.milan_suggestion_dm_templates
+  for update to authenticated using ((select public.milan_can_manage_roles()))
+  with check ((select public.milan_can_manage_roles()));
+revoke all on public.milan_suggestion_dm_templates from public, anon, authenticated;
+grant select, update on public.milan_suggestion_dm_templates to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('milan-suggestion-images', 'milan-suggestion-images', true, 4194304,
+  array['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+on conflict (id) do nothing;
+drop policy if exists "Whitelisted users can upload suggestion images" on storage.objects;
+create policy "Whitelisted users can upload suggestion images" on storage.objects
+  for insert to authenticated with check (
+    bucket_id = 'milan-suggestion-images'
+    and (select public.milan_can_manage_roles())
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$'
+  );
+
+create table if not exists public.milan_drawer_content (
+  id integer primary key check (id = 1),
+  important jsonb not null default '[]'::jsonb,
+  notes jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.milan_drawer_content enable row level security;
+
+drop policy if exists "Authenticated users can view drawer content" on public.milan_drawer_content;
+create policy "Authenticated users can view drawer content"
+  on public.milan_drawer_content for select to anon, authenticated using (true);
+
+drop policy if exists "Milan owner can change drawer content" on public.milan_drawer_content;
+create policy "Milan owner can change drawer content"
+  on public.milan_drawer_content for all to authenticated
+  using (
+    coalesce(
+      auth.jwt() -> 'user_metadata' ->> 'provider_id',
+      auth.jwt() -> 'app_metadata' ->> 'provider_id',
+      auth.jwt() ->> 'sub'
+    ) = '239502294708649986'
+  )
+  with check (
+    coalesce(
+      auth.jwt() -> 'user_metadata' ->> 'provider_id',
+      auth.jwt() -> 'app_metadata' ->> 'provider_id',
+      auth.jwt() ->> 'sub'
+    ) = '239502294708649986'
+  );
+
+revoke all on public.milan_drawer_content from anon, authenticated;
+grant select on public.milan_drawer_content to anon, authenticated;
+grant insert, update on public.milan_drawer_content to authenticated;
+
+create or replace function public.milan_can_manage_rules()
+returns boolean language sql stable security definer set search_path = ''
+as $$
+  select exists (
+    select 1 from auth.identities
+    where user_id = (select auth.uid()) and provider = 'discord'
+      and identity_data ->> 'sub' = '239502294708649986'
+  );
+$$;
+revoke all on function public.milan_can_manage_rules() from public, anon;
+grant execute on function public.milan_can_manage_rules() to authenticated;
+
+create table if not exists public.milan_rules (
+  id integer primary key check (id = 1),
+  cards jsonb not null default '[]'::jsonb check (jsonb_typeof(cards) = 'array'),
+  updated_at timestamptz not null default now()
+);
+insert into public.milan_rules (id, cards) values (1,
+  '[{"title":"المربع الأول","rules":[]},{"title":"المربع الثاني","rules":[]},{"title":"المربع الثالث","rules":[]}]'::jsonb)
+on conflict (id) do nothing;
+alter table public.milan_rules enable row level security;
+drop policy if exists "Anyone can view Milan rules" on public.milan_rules;
+create policy "Anyone can view Milan rules" on public.milan_rules for select to anon, authenticated using (true);
+drop policy if exists "Owner can update Milan rules" on public.milan_rules;
+create policy "Owner can update Milan rules" on public.milan_rules for update to authenticated
+  using ((select public.milan_can_manage_rules())) with check ((select public.milan_can_manage_rules()));
+revoke all on public.milan_rules from public, anon, authenticated;
+grant select on public.milan_rules to anon, authenticated;
+grant update on public.milan_rules to authenticated;
+
+create table if not exists public.milan_discord_channels (
+  id integer primary key check (id = 1),
+  channels jsonb not null default '[]'::jsonb check (jsonb_typeof(channels) = 'array'),
+  updated_at timestamptz not null default now()
+);
+insert into public.milan_discord_channels (id) values (1) on conflict (id) do nothing;
+alter table public.milan_discord_channels enable row level security;
+drop policy if exists "Anyone can view Milan Discord channels" on public.milan_discord_channels;
+create policy "Anyone can view Milan Discord channels" on public.milan_discord_channels
+  for select to anon, authenticated using (true);
+drop policy if exists "Owner can update Milan Discord channels" on public.milan_discord_channels;
+create policy "Owner can update Milan Discord channels" on public.milan_discord_channels
+  for update to authenticated using ((select public.milan_can_manage_rules()))
+  with check ((select public.milan_can_manage_rules()));
+revoke all on public.milan_discord_channels from public, anon, authenticated;
+grant select on public.milan_discord_channels to anon, authenticated;
+grant update on public.milan_discord_channels to authenticated;
+
 create table if not exists public.milan_rooms (
   room_id uuid primary key default gen_random_uuid(),
   room_code text not null unique check (room_code ~ '^[A-F0-9]{6}$'),
