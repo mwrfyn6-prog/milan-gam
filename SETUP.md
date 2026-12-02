@@ -14,6 +14,20 @@
 
 بعد تسجيل الدخول يظهر XP تحت صورة الحساب؛ اضغط الصورة لفتح خيار تسجيل الخروج.
 
+## إشعار التسجيل الجديد في Discord
+
+يرسل Supabase إشعارًا مرة واحدة عند إنشاء حساب Discord جديد، وليس عند كل تسجيل دخول. فعّل إضافة `pg_net` من **Database → Extensions** أولًا. أنشئ Webhook في روم الإشعارات `1577649628248018954` من **إعدادات الروم → Integrations → Webhooks**، ثم شغّل `supabase-schema.sql`. احفظ رابط الـWebhook في **Supabase → SQL Editor** باستخدام الأمر التالي، مع استبدال النص بين علامتي الاقتباس برابط Webhook الحقيقي:
+
+```sql
+select vault.create_secret(
+  'https://discord.com/api/webhooks/ضع-الرابط-هنا',
+  'milan_signup_discord_webhook_url',
+  'Discord webhook for new Milan signups'
+);
+```
+
+لا تضع رابط Webhook في ملفات الموقع أو تشاركه؛ فهو سر يسمح بإرسال الرسائل إلى الروم. يعرض الإشعار اسم مستخدم Discord والاسم وصورة الحساب ومعرّف Discord داخل كتلة قابلة للنسخ. عند تغيير رابط Webhook، حدّث السر بالاسم نفسه من Vault.
+
 ## رتب Discord
 
 يعرض قسم الرتب أسماء أعضاء السيرفر وصورهم ورتبهم علنًا لجميع زوار الموقع، دون رتبة `@everyone`. فعّل **Server Members Intent** في صفحة Bot داخل Discord Developer Portal وأضف البوت إلى السيرفر. ضع التوكن في **Edge Functions → Secrets** باسم `DISCORD_BOT_TOKEN`، ولا تضعه في ملفات الموقع أو تشاركه. انشر دالة `supabase/functions/milan-discord-roles/index.ts` باسم `milan-discord-roles` مع تعطيل التحقق من JWT للسماح للزوار غير المسجلين برؤية الرتب. تعتمد الدالة على رقم السيرفر المحدد داخلها وتخزّن النتائج مؤقتًا لمدة دقيقة داخل نسخة الدالة؛ تظهر رسالة خطأ عند تعذر الوصول إلى Discord.
