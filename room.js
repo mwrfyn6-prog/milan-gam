@@ -1489,7 +1489,16 @@ roomRoot.addEventListener("submit", (event) => {
 });
 
 if (supabaseClient) {
-  supabaseClient.auth.onAuthStateChange((_event, session) => {
+  supabaseClient.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_IN") {
+      window.setTimeout(() => {
+        void supabaseClient.rpc("milan_notify_auth_event", { p_event: "login" })
+          .then(({ error }) => {
+            if (error) console.error("Could not send Discord login notification.", error);
+          })
+          .catch((error) => console.error("Could not send Discord login notification.", error));
+      }, 0);
+    }
     currentUser = session?.user || null;
     if (roomActive && currentUser) {
       loginButton.hidden = true;

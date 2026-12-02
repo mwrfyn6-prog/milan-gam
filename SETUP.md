@@ -14,19 +14,19 @@
 
 بعد تسجيل الدخول يظهر XP تحت صورة الحساب؛ اضغط الصورة لفتح خيار تسجيل الخروج.
 
-## إشعار التسجيل الجديد في Discord
+## إشعارات دخول وخروج Discord
 
-يرسل Supabase إشعارًا مرة واحدة عند إنشاء حساب Discord جديد، وليس عند كل تسجيل دخول. فعّل إضافة `pg_net` من **Database → Extensions** أولًا. أنشئ Webhook في روم الإشعارات `1577649628248018954` من **إعدادات الروم → Integrations → Webhooks**، ثم شغّل `supabase-schema.sql`. احفظ رابط الـWebhook في **Supabase → SQL Editor** باستخدام الأمر التالي، مع استبدال النص بين علامتي الاقتباس برابط Webhook الحقيقي:
+يرسل الموقع إشعارًا إلى روم `1577649628248018954` كلما سجّل عضو الدخول أو خرج من حسابه. فعّل إضافة `pg_net` من **Database → Extensions** أولًا. أنشئ Webhook في إعدادات الروم عبر **Integrations → Webhooks**، ثم شغّل `supabase-schema.sql` المحدّث. احفظ رابط الـWebhook في **Supabase → SQL Editor** باستخدام الأمر التالي، مع استبدال النص بين علامتي الاقتباس برابط Webhook الحقيقي:
 
 ```sql
 select vault.create_secret(
   'https://discord.com/api/webhooks/ضع-الرابط-هنا',
   'milan_signup_discord_webhook_url',
-  'Discord webhook for new Milan signups'
+  'Discord webhook for Milan login and logout notifications'
 );
 ```
 
-لا تضع رابط Webhook في ملفات الموقع أو تشاركه؛ فهو سر يسمح بإرسال الرسائل إلى الروم. يعرض الإشعار اسم مستخدم Discord والاسم وصورة الحساب ومعرّف Discord داخل كتلة قابلة للنسخ. عند تغيير رابط Webhook، حدّث السر بالاسم نفسه من Vault.
+لا تضع رابط Webhook في ملفات الموقع أو تشاركه؛ فهو سر يسمح بإرسال الرسائل إلى الروم. يعرض الإشعار نوع الحدث (دخول أو خروج) واسم مستخدم Discord والاسم وصورة الحساب ومعرّف Discord داخل كتلة قابلة للنسخ. عند تغيير رابط Webhook، حدّث السر بالاسم نفسه من Vault.
 
 ## رتب Discord
 

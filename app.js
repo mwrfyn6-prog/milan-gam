@@ -1017,15 +1017,35 @@ document.addEventListener("keydown", (event) => {
 });
 logoutButton.addEventListener("click", async () => {
   if (!supabaseClient) return;
+  let notificationError = null;
+  try {
+    const { error } = await supabaseClient.rpc("milan_notify_auth_event", { p_event: "logout" });
+    notificationError = error;
+  } catch (error) {
+    notificationError = error;
+  }
   const { error } = await supabaseClient.auth.signOut();
   if (error) window.alert(authErrorMessage(error));
+  else if (notificationError) {
+    console.error("Could not send Discord logout notification.", notificationError);
+    window.alert("تم تسجيل الخروج، لكن تعذّر إرسال إشعار Discord.");
+  }
 });
 
 document.querySelector("#dialog-close").addEventListener("click", () => dialog.close());
 
 if (supabaseClient) {
   void loadMilanDrawerContent();
-  supabaseClient.auth.onAuthStateChange((_event, session) => {
+  supabaseClient.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_IN") {
+      window.setTimeout(() => {
+        void supabaseClient.rpc("milan_notify_auth_event", { p_event: "login" })
+          .then(({ error }) => {
+            if (error) console.error("Could not send Discord login notification.", error);
+          })
+          .catch((error) => console.error("Could not send Discord login notification.", error));
+      }, 0);
+    }
     window.setTimeout(() => void handleSession(session), 0);
   });
   supabaseClient.auth.getSession().then(({ data, error }) => {
