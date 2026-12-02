@@ -168,6 +168,304 @@ $$;
 revoke all on function public.milan_can_manage_rules() from public, anon;
 grant execute on function public.milan_can_manage_rules() to authenticated;
 
+create table if not exists public.milan_shop_settings (
+  id integer primary key check (id = 1),
+  header_text text not null default '' check (char_length(header_text) <= 500),
+  whatsapp_phone text not null default '' check (char_length(whatsapp_phone) <= 30),
+  phone text not null default '' check (char_length(phone) <= 30),
+  return_policy text not null default '' check (char_length(return_policy) <= 5000),
+  about_us text not null default '' check (char_length(about_us) <= 5000),
+  updated_at timestamptz not null default now()
+);
+insert into public.milan_shop_settings (id) values (1) on conflict (id) do nothing;
+alter table public.milan_shop_settings enable row level security;
+drop policy if exists "Anyone can view Milan shop settings" on public.milan_shop_settings;
+create policy "Anyone can view Milan shop settings" on public.milan_shop_settings
+  for select to anon, authenticated using (true);
+drop policy if exists "Owner can manage Milan shop settings" on public.milan_shop_settings;
+create policy "Owner can manage Milan shop settings" on public.milan_shop_settings
+  for all to authenticated using ((select public.milan_can_manage_rules()))
+  with check ((select public.milan_can_manage_rules()));
+revoke all on public.milan_shop_settings from public, anon, authenticated;
+grant select on public.milan_shop_settings to anon, authenticated;
+grant insert, update on public.milan_shop_settings to authenticated;
+
+create table if not exists public.milan_shop_products (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(name) between 1 and 120),
+  price numeric(12, 2) not null check (price >= 0),
+  image_path text not null check (image_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$'),
+  quantity integer not null check (quantity >= 0),
+  description text not null default '' check (char_length(description) <= 2000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.milan_shop_products enable row level security;
+drop policy if exists "Anyone can view Milan shop products" on public.milan_shop_products;
+create policy "Anyone can view Milan shop products" on public.milan_shop_products
+  for select to anon, authenticated using (true);
+drop policy if exists "Owner can manage Milan shop products" on public.milan_shop_products;
+create policy "Owner can manage Milan shop products" on public.milan_shop_products
+  for all to authenticated using ((select public.milan_can_manage_rules()))
+  with check ((select public.milan_can_manage_rules()));
+revoke all on public.milan_shop_products from public, anon, authenticated;
+grant select on public.milan_shop_products to anon, authenticated;
+grant insert, update, delete on public.milan_shop_products to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('milan-shop-images', 'milan-shop-images', true, 4194304,
+  array['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+on conflict (id) do nothing;
+drop policy if exists "Anyone can view Milan shop images" on storage.objects;
+create policy "Anyone can view Milan shop images" on storage.objects
+  for select to anon, authenticated using (bucket_id = 'milan-shop-images');
+drop policy if exists "Owner can upload Milan shop images" on storage.objects;
+create policy "Owner can upload Milan shop images" on storage.objects
+  for insert to authenticated with check (
+    bucket_id = 'milan-shop-images'
+    and (select public.milan_can_manage_rules())
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$'
+  );
+drop policy if exists "Owner can delete Milan shop images" on storage.objects;
+create policy "Owner can delete Milan shop images" on storage.objects
+  for delete to authenticated using (
+    bucket_id = 'milan-shop-images'
+    and (select public.milan_can_manage_rules())
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+create table if not exists public.milan_shop_orders (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete set null,
+  customer_name text not null check (char_length(customer_name) between 1 and 120),
+  discord_username text not null check (char_length(discord_username) between 1 and 100),
+  phone text not null check (char_length(phone) between 1 and 30),
+  notes text not null default '' check (char_length(notes) <= 2000),
+  total numeric(12, 2) not null default 0 check (total >= 0),
+  status text not null default 'pending'
+    check (status in ('pending', 'contacted', 'completed', 'cancelled')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists milan_shop_orders_created_at_idx on public.milan_shop_orders (created_at desc);
+alter table public.milan_shop_orders enable row level security;
+drop policy if exists "Owner can view Milan shop orders" on public.milan_shop_orders;
+create policy "Owner can view Milan shop orders" on public.milan_shop_orders
+  for select to authenticated using ((select public.milan_can_manage_rules()));
+revoke all on public.milan_shop_orders from public, anon, authenticated;
+grant select on public.milan_shop_orders to authenticated;
+
+create table if not exists public.milan_shop_order_items (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.milan_shop_orders(id) on delete cascade,
+  product_id uuid references public.milan_shop_products(id) on delete set null,
+  product_name text not null check (char_length(product_name) between 1 and 120),
+  unit_price numeric(12, 2) not null check (unit_price >= 0),
+  quantity integer not null check (quantity > 0)
+);
+create index if not exists milan_shop_order_items_order_id_idx on public.milan_shop_order_items (order_id);
+alter table public.milan_shop_order_items enable row level security;
+drop policy if exists "Owner can view Milan shop order items" on public.milan_shop_order_items;
+create policy "Owner can view Milan shop order items" on public.milan_shop_order_items
+  for select to authenticated using (
+    exists (
+      select 1 from public.milan_shop_orders as shop_order
+      where shop_order.id = order_id
+        and (select public.milan_can_manage_rules())
+    )
+  );
+revoke all on public.milan_shop_order_items from public, anon, authenticated;
+grant select on public.milan_shop_order_items to authenticated;
+
+create or replace function public.milan_create_shop_order(
+  p_customer_name text,
+  p_discord_username text,
+  p_phone text,
+  p_notes text,
+  p_items jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_metadata jsonb := '{}'::jsonb;
+  v_identity jsonb := '{}'::jsonb;
+  v_customer_name text := nullif(btrim(coalesce(p_customer_name, '')), '');
+  v_discord_username text := nullif(btrim(coalesce(p_discord_username, '')), '');
+  v_phone text := nullif(btrim(coalesce(p_phone, '')), '');
+  v_notes text := coalesce(p_notes, '');
+  v_order_id uuid;
+  v_item record;
+  v_product public.milan_shop_products%rowtype;
+  v_total numeric(12, 2) := 0;
+begin
+  if jsonb_typeof(p_items) is distinct from 'array' then
+    raise exception 'INVALID_ORDER_ITEMS';
+  end if;
+  if jsonb_array_length(p_items) < 1 or jsonb_array_length(p_items) > 50 then
+    raise exception 'INVALID_ORDER_ITEMS';
+  end if;
+
+  if v_user_id is not null then
+    select user_record.raw_user_meta_data
+      into v_metadata
+      from auth.users as user_record
+      where user_record.id = v_user_id;
+    select identity_record.identity_data
+      into v_identity
+      from auth.identities as identity_record
+      where identity_record.user_id = v_user_id
+        and identity_record.provider = 'discord'
+      limit 1;
+
+    v_customer_name := coalesce(
+      nullif(btrim(v_identity ->> 'global_name'), ''),
+      nullif(btrim(v_metadata ->> 'global_name'), ''),
+      nullif(btrim(v_metadata ->> 'full_name'), ''),
+      nullif(btrim(v_metadata ->> 'name'), ''),
+      'حساب Discord'
+    );
+    v_discord_username := coalesce(
+      nullif(btrim(v_identity ->> 'username'), ''),
+      nullif(btrim(v_metadata ->> 'username'), ''),
+      nullif(btrim(v_metadata ->> 'user_name'), ''),
+      nullif(btrim(v_metadata ->> 'preferred_username'), ''),
+      v_customer_name
+    );
+  end if;
+
+  if v_customer_name is null or char_length(v_customer_name) > 120
+    or v_discord_username is null or char_length(v_discord_username) > 100
+    or v_phone is null or char_length(v_phone) > 30
+    or char_length(v_notes) > 2000 then
+    raise exception 'INVALID_CUSTOMER_DETAILS';
+  end if;
+
+  insert into public.milan_shop_orders (
+    user_id, customer_name, discord_username, phone, notes
+  )
+  values (
+    v_user_id, v_customer_name, v_discord_username, v_phone, v_notes
+  )
+  returning id into v_order_id;
+
+  for v_item in
+    select item.product_id, sum(item.quantity)::bigint as requested_quantity
+      from jsonb_to_recordset(p_items) as item(product_id uuid, quantity integer)
+      group by item.product_id
+      order by item.product_id
+  loop
+    if v_item.product_id is null or v_item.requested_quantity is null
+      or v_item.requested_quantity < 1 or v_item.requested_quantity > 2147483647 then
+      raise exception 'INVALID_ORDER_ITEMS';
+    end if;
+
+    update public.milan_shop_products as product
+      set quantity = product.quantity - v_item.requested_quantity::integer,
+          updated_at = now()
+      where product.id = v_item.product_id
+        and product.quantity >= v_item.requested_quantity::integer
+      returning product.* into v_product;
+    if not found then
+      raise exception 'PRODUCT_UNAVAILABLE';
+    end if;
+
+    insert into public.milan_shop_order_items (
+      order_id, product_id, product_name, unit_price, quantity
+    )
+    values (
+      v_order_id, v_product.id, v_product.name, v_product.price, v_item.requested_quantity::integer
+    );
+    v_total := v_total + (v_product.price * v_item.requested_quantity);
+  end loop;
+
+  update public.milan_shop_orders
+    set total = v_total, updated_at = now()
+    where id = v_order_id;
+
+  return v_order_id;
+end;
+$$;
+revoke all on function public.milan_create_shop_order(text, text, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.milan_create_shop_order(text, text, text, text, jsonb) to anon, authenticated;
+
+create or replace function public.milan_set_shop_order_status(p_order_id uuid, p_status text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_current_status text;
+  v_item record;
+  v_product_id uuid;
+begin
+  if not coalesce(public.milan_can_manage_rules(), false) then
+    raise exception 'NOT_AUTHORIZED';
+  end if;
+  if p_status is null or p_status not in ('pending', 'contacted', 'completed', 'cancelled') then
+    raise exception 'INVALID_ORDER_STATUS';
+  end if;
+
+  select shop_order.status
+    into v_current_status
+    from public.milan_shop_orders as shop_order
+    where shop_order.id = p_order_id
+    for update;
+  if not found then
+    raise exception 'ORDER_NOT_FOUND';
+  end if;
+  if v_current_status = p_status then
+    return;
+  end if;
+
+  if v_current_status <> 'cancelled' and p_status = 'cancelled' then
+    for v_item in
+      select order_item.product_id, sum(order_item.quantity)::bigint as item_quantity
+        from public.milan_shop_order_items as order_item
+        where order_item.order_id = p_order_id
+          and order_item.product_id is not null
+        group by order_item.product_id
+        order by order_item.product_id
+    loop
+      update public.milan_shop_products as product
+        set quantity = product.quantity + v_item.item_quantity::integer,
+            updated_at = now()
+        where product.id = v_item.product_id;
+    end loop;
+  elsif v_current_status = 'cancelled' and p_status <> 'cancelled' then
+    for v_item in
+      select order_item.product_id, sum(order_item.quantity)::bigint as item_quantity
+        from public.milan_shop_order_items as order_item
+        where order_item.order_id = p_order_id
+          and order_item.product_id is not null
+        group by order_item.product_id
+        order by order_item.product_id
+    loop
+      update public.milan_shop_products as product
+        set quantity = product.quantity - v_item.item_quantity::integer,
+            updated_at = now()
+        where product.id = v_item.product_id
+          and product.quantity >= v_item.item_quantity::integer
+        returning product.id into v_product_id;
+      if not found then
+        raise exception 'PRODUCT_UNAVAILABLE';
+      end if;
+    end loop;
+  end if;
+
+  update public.milan_shop_orders
+    set status = p_status, updated_at = now()
+    where id = p_order_id;
+end;
+$$;
+revoke all on function public.milan_set_shop_order_status(uuid, text) from public, anon, authenticated;
+grant execute on function public.milan_set_shop_order_status(uuid, text) to authenticated;
+
 create table if not exists public.milan_rules (
   id integer primary key check (id = 1),
   cards jsonb not null default '[]'::jsonb check (jsonb_typeof(cards) = 'array'),
@@ -278,6 +576,138 @@ drop trigger if exists milan_user_profile on auth.users;
 create trigger milan_user_profile
   after insert on auth.users
   for each row execute function public.milan_create_profile();
+
+drop trigger if exists milan_new_discord_signup_notification on auth.users;
+drop function if exists public.milan_notify_new_discord_signup();
+
+create extension if not exists pg_net with schema extensions;
+
+create table if not exists public.milan_auth_notification_throttle (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  last_sent_at timestamptz not null
+);
+alter table public.milan_auth_notification_throttle enable row level security;
+revoke all on public.milan_auth_notification_throttle from public, anon, authenticated;
+
+create or replace function public.milan_notify_auth_event(p_event text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user auth.users%rowtype;
+  v_identity_data jsonb;
+  v_webhook text;
+  v_discord_id text;
+  v_username text;
+  v_display_name text;
+  v_avatar text;
+  v_embed jsonb;
+  v_throttled_user_id uuid;
+begin
+  if p_event is null or p_event not in ('login', 'logout') then
+    raise exception 'Unsupported authentication event';
+  end if;
+
+  if auth.uid() is null then
+    raise exception 'Authentication is required';
+  end if;
+
+  select u.* into v_user
+  from auth.users as u
+  where u.id = auth.uid();
+  if not found then
+    raise exception 'Authenticated user was not found';
+  end if;
+  if v_user.raw_app_meta_data ->> 'provider' is distinct from 'discord' then
+    raise exception 'Discord authentication is required';
+  end if;
+
+  select i.identity_data into v_identity_data
+  from auth.identities as i
+  where i.user_id = v_user.id and i.provider = 'discord'
+  limit 1;
+  v_discord_id := coalesce(
+    nullif(v_identity_data ->> 'sub', ''),
+    nullif(v_identity_data ->> 'id', ''),
+    nullif(v_user.raw_user_meta_data ->> 'provider_id', ''),
+    nullif(v_user.raw_user_meta_data ->> 'sub', '')
+  );
+  if v_discord_id is null or v_discord_id !~ '^[0-9]{1,25}$' then
+    raise exception 'Discord user ID is unavailable';
+  end if;
+
+  select decrypted_secret into v_webhook
+  from vault.decrypted_secrets
+  where name = 'milan_signup_discord_webhook_url'
+  limit 1;
+  if v_webhook is null then
+    raise exception 'Vault secret milan_signup_discord_webhook_url is missing';
+  end if;
+
+  insert into public.milan_auth_notification_throttle as throttle (user_id, last_sent_at)
+  values (v_user.id, now())
+  on conflict (user_id) do update
+  set last_sent_at = excluded.last_sent_at
+  where throttle.last_sent_at < now() - interval '3 seconds'
+  returning user_id into v_throttled_user_id;
+  if v_throttled_user_id is null then
+    raise exception 'Authentication notification rate limit exceeded';
+  end if;
+
+  v_username := coalesce(
+    nullif(v_user.raw_user_meta_data ->> 'user_name', ''),
+    nullif(v_user.raw_user_meta_data ->> 'username', ''),
+    nullif(v_identity_data ->> 'username', ''),
+    'غير متاح'
+  );
+  v_display_name := coalesce(
+    nullif(v_user.raw_user_meta_data ->> 'global_name', ''),
+    nullif(v_user.raw_user_meta_data #>> '{custom_claims,global_name}', ''),
+    nullif(v_user.raw_user_meta_data ->> 'full_name', ''),
+    nullif(v_user.raw_user_meta_data ->> 'name', ''),
+    nullif(v_user.raw_user_meta_data ->> 'nickname', ''),
+    v_username
+  );
+  v_avatar := coalesce(
+    nullif(v_user.raw_user_meta_data ->> 'avatar_url', ''),
+    nullif(v_user.raw_user_meta_data ->> 'picture', ''),
+    nullif(v_user.raw_user_meta_data #>> '{custom_claims,avatar_url}', ''),
+    nullif(v_identity_data ->> 'avatar_url', '')
+  );
+
+  v_embed := jsonb_strip_nulls(jsonb_build_object(
+    'title', case when p_event = 'login' then 'تسجيل دخول Discord' else 'تسجيل خروج Discord' end,
+    'color', 5793266,
+    'author', jsonb_strip_nulls(jsonb_build_object(
+      'name', left(v_display_name, 256),
+      'icon_url', v_avatar
+    )),
+    'thumbnail', case when v_avatar is null then null else jsonb_build_object('url', v_avatar) end,
+    'fields', jsonb_build_array(
+      jsonb_build_object('name', 'اسم المستخدم', 'value', left('`' || replace(v_username, '`', '') || '`', 256), 'inline', true),
+      jsonb_build_object('name', 'الاسم', 'value', left(v_display_name, 256), 'inline', true),
+      jsonb_build_object('name', 'Discord ID — انسخه', 'value', '```' || v_discord_id || '```', 'inline', false)
+    ),
+    'timestamp', now()
+  ));
+
+  perform net.http_post(
+    url := v_webhook,
+    body := jsonb_build_object(
+      'embeds', jsonb_build_array(v_embed),
+      'allowed_mentions', jsonb_build_object('parse', jsonb_build_array())
+    ),
+    headers := jsonb_build_object('Content-Type', 'application/json'),
+    timeout_milliseconds := 5000
+  );
+end;
+$$;
+
+revoke all on function public.milan_notify_auth_event(text) from public, anon;
+grant execute on function public.milan_notify_auth_event(text) to authenticated;
+notify pgrst, 'reload schema';
 
 insert into public.milan_profiles (user_id, display_name, avatar_url)
 select id, left(coalesce(

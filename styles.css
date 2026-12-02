@@ -84,6 +84,34 @@ h1 span { color: var(--purple); }
 .primary-button:hover { background: var(--purple-dark); transform: translateY(-2px); }
 .hero-copy .primary-button { margin-top: 25px; }
 .hero-note { display: flex; align-items: center; gap: 11px; margin-top: 27px; color: #8b858d; font-size: 11px; }
+.shop-promo-section {
+  width: min(1160px, calc(100% - 64px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin: 48px auto 0;
+  padding: 22px 26px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+.shop-promo-section h2 { margin: 6px 0; font-size: 22px; }
+.shop-promo-section p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.shop-promo-link {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--purple);
+  color: #fff;
+  transition: transform .2s, background .2s;
+}
+.shop-promo-link:hover { transform: translateY(-2px); background: var(--purple-dark); }
+.shop-promo-link svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.shop-promo-link circle { fill: currentColor; stroke: none; }
 .milan-rules-section { width: min(1160px, calc(100% - 64px)); margin: 56px auto 0; padding: 26px 0 4px; }
 .discord-channels-section { width: min(1160px, calc(100% - 64px)); margin: 56px auto 0; padding: 26px 0 4px; border-top: 1px solid var(--line); }
 .discord-channels-panel, .milan-rules-panel { padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
@@ -501,6 +529,7 @@ body.games-screen-active { overflow: hidden; }
 }
 @media (max-width: 600px) {
   .site-header, .hero, .games-section, .bottom-banner, .site-footer { width: calc(100% - 36px); }
+  .shop-promo-section { width: calc(100% - 36px); margin-top: 38px; padding: 18px; }
   .milan-announcements { width: calc(100% - 36px); margin-top: 42px; }
   .milan-announcement-grid { --announcement-default-width: 100%; }
   .discord-roles-section { width: calc(100% - 36px); margin-top: 42px; }
@@ -1572,6 +1601,8 @@ body[data-theme="dark"] .theme-toggle:hover { color: #e4f69d; }
 body[data-theme="dark"] .milan-rules-panel,
 body[data-theme="dark"] .milan-rules-card,
 body[data-theme="dark"] .milan-rules-card li { border-color: #fff; }
+body[data-theme="dark"] .shop-promo-section { border-color: #ffffff24; background: var(--paper); }
+body[data-theme="dark"] .shop-promo-link { background: #d7ed76; color: #17181b; }
 body[data-theme="dark"] .milan-rules-card h3,
 body[data-theme="dark"] .milan-rules-card li,
 body[data-theme="dark"] .milan-rules-card li span:first-child { color: #fff; }

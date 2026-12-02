@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="تصفح منتجات متجر Milan." />
+    <title>متجر Milan</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700;800&family=Lilita+One&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="shop.css" />
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+    <script src="supabase-config.js"></script>
+    <script src="shop.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header shop-header">
+      <a class="brand" href="index.html" aria-label="العودة إلى Milan">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span>MILAN<span class="brand-dot">.</span></span>
+      </a>
+      <nav class="main-nav" aria-label="القائمة الرئيسية">
+        <a class="nav-link" href="index.html">الرئيسية</a>
+        <a class="nav-link active" href="shop.html" aria-current="page">متجر</a>
+      </nav>
+      <div class="header-actions shop-header-actions">
+        <button class="shop-cart-button" id="shop-cart-open" type="button" aria-label="فتح سلة التسوق">
+          السلة <span id="shop-cart-count">0</span>
+        </button>
+        <button class="discord-button" id="shop-login" type="button">دخول Discord</button>
+        <span class="shop-account-name" id="shop-account-name" hidden></span>
+        <button class="shop-logout" id="shop-logout" type="button" hidden>تسجيل الخروج</button>
+        <button class="shop-gear" id="shop-admin-open" type="button" aria-label="إدارة المتجر" title="إدارة المتجر" hidden>⚙</button>
+      </div>
+    </header>
+
+    <main class="shop-main">
+      <section class="shop-hero" aria-labelledby="shop-title">
+        <h1 id="shop-title">منتجات <span>Milan</span></h1>
+        <p id="shop-header-text">جاري تحميل المتجر...</p>
+      </section>
+
+      <p class="shop-status" id="shop-status" role="status" aria-live="polite" hidden></p>
+
+      <section class="shop-products-section" aria-labelledby="shop-products-title">
+        <div class="shop-section-heading">
+          <div>
+            <span class="section-kicker">تصفح المنتجات</span>
+            <h2 id="shop-products-title">منتجاتنا</h2>
+          </div>
+        </div>
+        <div class="shop-product-grid" id="shop-product-grid"></div>
+        <p class="shop-empty" id="shop-empty" hidden>لا توجد منتجات في المتجر حاليًا.</p>
+      </section>
+    </main>
+
+    <footer class="site-footer shop-footer">
+      <a class="brand footer-brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span>MILAN<span class="brand-dot">.</span></span>
+      </a>
+      <nav class="shop-footer-links" aria-label="معلومات المتجر">
+        <button type="button" class="shop-footer-link" data-info-page="return_policy">سياسة الاسترجاع</button>
+        <button type="button" class="shop-footer-link" data-info-page="about_us">من نحن</button>
+      </nav>
+      <div class="shop-contact-links">
+        <a class="shop-contact-link" id="shop-whatsapp" target="_blank" rel="noopener noreferrer" hidden>واتساب</a>
+        <a class="shop-contact-link" id="shop-phone" hidden>جوال</a>
+      </div>
+    </footer>
+
+    <dialog class="room-dialog shop-dialog" id="shop-info-dialog" aria-labelledby="shop-info-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">متجر Milan</span>
+      <h2 id="shop-info-title"></h2>
+      <p class="shop-info-copy" id="shop-info-copy"></p>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog shop-admin-dialog" id="shop-admin-dialog" aria-labelledby="shop-admin-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إعدادات المالك</span>
+      <h2 id="shop-admin-title">إدارة المتجر</h2>
+      <form class="shop-form" id="shop-settings-form">
+        <label for="shop-header-input">النص العلوي</label>
+        <textarea id="shop-header-input" name="header_text" rows="3" maxlength="500" placeholder="اكتب رسالة ترحيبية أو إعلانًا"></textarea>
+        <label for="shop-whatsapp-input">رقم واتساب مع مفتاح الدولة</label>
+        <input id="shop-whatsapp-input" name="whatsapp_phone" type="tel" maxlength="30" placeholder="مثال: 9665xxxxxxxx" />
+        <label for="shop-phone-input">رقم الجوال</label>
+        <input id="shop-phone-input" name="phone" type="tel" maxlength="30" placeholder="مثال: 05xxxxxxxx" />
+        <label for="shop-return-input">سياسة الاسترجاع</label>
+        <textarea id="shop-return-input" name="return_policy" rows="4" maxlength="5000" placeholder="اكتب سياسة الاسترجاع هنا"></textarea>
+        <label for="shop-about-input">من نحن</label>
+        <textarea id="shop-about-input" name="about_us" rows="4" maxlength="5000" placeholder="اكتب نبذة عن المتجر هنا"></textarea>
+        <button class="primary-button shop-save-button" type="submit">حفظ الإعدادات</button>
+        <p class="shop-dialog-status" id="shop-settings-status" role="status" aria-live="polite" hidden></p>
+      </form>
+
+      <section class="shop-manage-products" aria-labelledby="shop-manage-title">
+        <div class="shop-manage-heading">
+          <h3 id="shop-manage-title">المنتجات</h3>
+          <button class="secondary-button" id="shop-product-add" type="button">+ إضافة منتج</button>
+        </div>
+        <div class="shop-manage-list" id="shop-manage-list"></div>
+        <p class="shop-dialog-status" id="shop-products-status" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="shop-manage-orders" aria-labelledby="shop-orders-title">
+        <div class="shop-manage-heading">
+          <h3 id="shop-orders-title">الطلبات</h3>
+          <button class="secondary-button" id="shop-orders-refresh" type="button">تحديث الطلبات</button>
+        </div>
+        <p class="shop-dialog-status" id="shop-orders-status" role="status" aria-live="polite" hidden></p>
+        <div class="shop-orders-list" id="shop-orders-list"></div>
+      </section>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog" id="shop-product-dialog" aria-labelledby="shop-product-dialog-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إدارة المنتجات</span>
+      <h2 id="shop-product-dialog-title">إضافة منتج</h2>
+      <form class="shop-form" id="shop-product-form">
+        <label for="shop-product-name">اسم المنتج</label>
+        <input id="shop-product-name" name="name" type="text" maxlength="120" required />
+        <label for="shop-product-price">السعر (ر.س)</label>
+        <input id="shop-product-price" name="price" type="number" min="0" max="9999999999" step="0.01" required />
+        <label for="shop-product-quantity">الكمية</label>
+        <input id="shop-product-quantity" name="quantity" type="number" min="0" step="1" required />
+        <label for="shop-product-image">صورة المنتج (PNG أو JPG أو GIF أو WebP، حتى 4 ميجابايت)</label>
+        <input id="shop-product-image" name="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" />
+        <small id="shop-product-image-help">الصورة مطلوبة للمنتج الجديد. عند التعديل اتركها فارغة للاحتفاظ بالصورة الحالية.</small>
+        <label for="shop-product-description">وصف المنتج</label>
+        <textarea id="shop-product-description" name="description" rows="4" maxlength="2000"></textarea>
+        <button class="primary-button shop-save-button" type="submit">حفظ المنتج</button>
+        <p class="shop-dialog-status" id="shop-product-status" role="status" aria-live="polite" hidden></p>
+      </form>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog shop-cart-dialog" id="shop-cart-dialog" aria-labelledby="shop-cart-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">متجر Milan</span>
+      <h2 id="shop-cart-title">سلة التسوق</h2>
+      <div class="shop-cart-items" id="shop-cart-items"></div>
+      <p class="shop-cart-total">المجموع: <strong id="shop-cart-total">0 ر.س</strong></p>
+      <button class="shop-order-button shop-cart-checkout" id="shop-cart-checkout" type="button" disabled>إكمال الطلب</button>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog shop-product-detail-dialog" id="shop-product-detail-dialog" aria-labelledby="shop-detail-name">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <div class="shop-product-detail">
+        <div class="shop-detail-image-wrap">
+          <img class="shop-detail-image" id="shop-detail-image" alt="" />
+          <span class="shop-image-fallback" id="shop-detail-image-fallback" hidden>تعذّر تحميل الصورة</span>
+        </div>
+        <div class="shop-detail-content">
+          <span class="section-kicker">تفاصيل المنتج</span>
+          <h2 id="shop-detail-name"></h2>
+          <p class="shop-detail-price" id="shop-detail-price"></p>
+          <p class="shop-detail-quantity" id="shop-detail-quantity"></p>
+          <p class="shop-detail-description" id="shop-detail-description"></p>
+          <button class="shop-order-button" id="shop-detail-order" type="button">اطلب الآن</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog shop-order-dialog" id="shop-order-dialog" aria-labelledby="shop-order-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إتمام الطلب</span>
+      <h2 id="shop-order-title">معلومات التواصل</h2>
+      <div class="shop-order-summary" id="shop-order-summary"></div>
+      <form class="shop-form" id="shop-order-form">
+        <label for="shop-order-name">الاسم</label>
+        <input id="shop-order-name" name="customer_name" type="text" maxlength="120" autocomplete="name" required />
+        <label for="shop-order-discord">اسم المستخدم في Discord</label>
+        <input id="shop-order-discord" name="discord_username" type="text" maxlength="100" required />
+        <small id="shop-order-account-note">سجّل الدخول بـDiscord لتعبئة الاسم واسم المستخدم تلقائيًا.</small>
+        <label for="shop-order-phone">رقم الجوال</label>
+        <input id="shop-order-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" required />
+        <label for="shop-order-notes">ملاحظات (اختياري)</label>
+        <textarea id="shop-order-notes" name="notes" rows="3" maxlength="2000"></textarea>
+        <button class="shop-order-button" id="shop-order-submit" type="submit">إرسال الطلب</button>
+        <p class="shop-dialog-status" id="shop-order-status" role="status" aria-live="polite" hidden></p>
+      </form>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog shop-order-success" id="shop-order-success" aria-labelledby="shop-order-success-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="shop-success-mark" aria-hidden="true">✓</span>
+      <h2 id="shop-order-success-title">تم الطلب</h2>
+      <p>سيتم التواصل معك قريبًا.</p>
+    </dialog>
+  </body>
+</html>

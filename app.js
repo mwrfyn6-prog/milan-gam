@@ -45,7 +45,6 @@ const importantPreviewTools = document.querySelector("#important-preview-tools")
 const importantPreviewReturn = document.querySelector("#important-preview-return");
 const emojiTools = window.MilanDiscordEmojis;
 const openGamesScreenButton = document.querySelector("#open-games-screen");
-const navGamesButton = document.querySelector("#nav-games-button");
 const gamesScreen = document.querySelector("#games");
 const gamesScreenBackdrop = document.querySelector("#games-screen-backdrop");
 const gamesScreenClose = document.querySelector("#games-screen-close");
@@ -55,14 +54,20 @@ const leaderboardScreenBackdrop = document.querySelector("#leaderboard-screen-ba
 const leaderboardScreenClose = document.querySelector("#leaderboard-screen-close");
 const supabaseFactory = window.supabase && window.supabase.createClient;
 const config = window.MILAN_SUPABASE_CONFIG;
-const supabaseClient =
+const hasSupabaseConfig =
   config &&
   config.url &&
   config.anonKey &&
-  supabaseFactory &&
-  !config.url.includes("YOUR_PROJECT")
+  !config.url.includes("YOUR_PROJECT");
+const supabaseClient =
+  hasSupabaseConfig && supabaseFactory
     ? supabaseFactory(config.url, config.anonKey)
     : null;
+const supabaseSetupMessage = !hasSupabaseConfig
+  ? "أضف رابط Supabase ومفتاح النشر في supabase-config.js."
+  : !supabaseFactory
+    ? "تعذّر تحميل مكتبة Supabase. تحقق من اتصال الإنترنت ثم حدّث الصفحة."
+    : "تعذّر تهيئة اتصال Supabase.";
 window.MilanSupabaseClient = supabaseClient;
 
 let currentSession = null;
@@ -628,7 +633,6 @@ quickJoinForm.addEventListener("submit", async (event) => {
 
 loginButton.addEventListener("click", () => void signInWithDiscord());
 openGamesScreenButton.addEventListener("click", openGamesScreen);
-navGamesButton.addEventListener("click", openGamesScreen);
 gamesScreenClose.addEventListener("click", closeGamesScreen);
 gamesScreenBackdrop.addEventListener("click", closeGamesScreen);
 openLeaderboardScreenButton.addEventListener("click", openLeaderboardScreen);
@@ -1057,8 +1061,8 @@ if (supabaseClient) {
   });
 } else {
   loginButton.disabled = true;
-  loginButton.title = "أضف إعدادات Supabase أولاً";
+  loginButton.title = supabaseSetupMessage;
   leaderboardList.replaceChildren();
-  addListText(leaderboardList, "أضف إعدادات Supabase لعرض المتصدرين.", "leaderboard-placeholder");
+  addListText(leaderboardList, supabaseSetupMessage, "leaderboard-placeholder");
 }
 })();

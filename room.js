@@ -2,15 +2,21 @@
 let roomCode = new URLSearchParams(window.location.search).get("code")?.trim().toUpperCase() || "";
 const config = window.MILAN_SUPABASE_CONFIG;
 const supabaseFactory = window.supabase && window.supabase.createClient;
-const supabaseClient =
-  window.MilanSupabaseClient ||
-  (config &&
+const hasSupabaseConfig =
+  config &&
   config.url &&
   config.anonKey &&
-  supabaseFactory &&
-  !config.url.includes("YOUR_PROJECT")
+  !config.url.includes("YOUR_PROJECT");
+const supabaseClient =
+  window.MilanSupabaseClient ||
+  (hasSupabaseConfig && supabaseFactory
     ? supabaseFactory(config.url, config.anonKey)
     : null);
+const supabaseSetupMessage = !hasSupabaseConfig
+  ? "أضف رابط Supabase ومفتاح النشر في supabase-config.js."
+  : !supabaseFactory
+    ? "تعذّر تحميل مكتبة Supabase. تحقق من اتصال الإنترنت ثم حدّث الصفحة."
+    : "تعذّر تهيئة اتصال Supabase.";
 
 const roomView = document.querySelector("#room-view");
 const roomStylesheet = document.querySelector("#room-stylesheet");
@@ -1371,8 +1377,8 @@ async function openRoom(code) {
     return;
   }
   if (!supabaseClient) {
-    setMessage("إعدادات Supabase غير مهيأة.", "error");
-    renderError("أضف رابط Supabase ومفتاح النشر في supabase-config.js.");
+    setMessage(supabaseSetupMessage, "error");
+    renderError(supabaseSetupMessage);
     return;
   }
   const { data, error } = await supabaseClient.auth.getSession();
@@ -1418,7 +1424,7 @@ leaveButtons.forEach((button) => {
 if (document.body.hasAttribute("data-room-standalone")) {
   document.querySelector("#room-login").addEventListener("click", async () => {
     if (!supabaseClient) {
-      setMessage("إعدادات Supabase غير موجودة في supabase-config.js.", "error");
+      setMessage(supabaseSetupMessage, "error");
       return;
     }
     const { error } = await supabaseClient.auth.signInWithOAuth({
