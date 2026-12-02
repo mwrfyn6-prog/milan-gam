@@ -1028,7 +1028,10 @@ logoutButton.addEventListener("click", async () => {
   if (error) window.alert(authErrorMessage(error));
   else if (notificationError) {
     console.error("Could not send Discord logout notification.", notificationError);
-    window.alert("تم تسجيل الخروج، لكن تعذّر إرسال إشعار Discord.");
+    const reason = typeof notificationError.message === "string"
+      ? notificationError.message
+      : String(notificationError);
+    window.alert(`تم تسجيل الخروج، لكن تعذّر إرسال إشعار Discord.\n\nالسبب: ${reason}`);
   }
 });
 
