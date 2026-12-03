@@ -87,6 +87,7 @@
 .shop-footer-link:hover, .shop-contact-link:hover { color: var(--purple); }
 .shop-contact-link { color: var(--purple-dark); font-size: 12px; font-weight: 700; }
 .shop-dialog { width: min(620px, calc(100% - 32px)); max-height: min(88dvh, 850px); padding: 30px; overflow-y: auto; }
+.shop-dialog::backdrop, body[data-theme="dark"] .shop-dialog::backdrop { backdrop-filter: none; }
 .shop-dialog h2 { margin: 8px 0 14px; }
 .shop-admin-menu { display: grid; gap: 10px; margin-top: 20px; }
 .shop-admin-menu button { width: 100%; }
