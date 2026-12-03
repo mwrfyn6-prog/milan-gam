@@ -22,9 +22,17 @@
   const emptyState = document.querySelector("#shop-empty");
   const loginButton = document.querySelector("#shop-login");
   const logoutButton = document.querySelector("#shop-logout");
-  const accountName = document.querySelector("#shop-account-name");
+  const accountAvatar = document.querySelector("#shop-account-avatar");
+  const accountImage = document.querySelector("#shop-account-image");
+  const accountFallback = document.querySelector("#shop-account-fallback");
   const adminButton = document.querySelector("#shop-admin-open");
   const adminDialog = document.querySelector("#shop-admin-dialog");
+  const settingsDialog = document.querySelector("#shop-settings-dialog");
+  const productsDialog = document.querySelector("#shop-products-dialog");
+  const ordersDialog = document.querySelector("#shop-orders-dialog");
+  const messagesDialog = document.querySelector("#shop-messages-dialog");
+  const messagesList = document.querySelector("#shop-message-list");
+  const messagesStatus = document.querySelector("#shop-messages-status");
   const infoDialog = document.querySelector("#shop-info-dialog");
   const productDialog = document.querySelector("#shop-product-dialog");
   const cartButton = document.querySelector("#shop-cart-open");
@@ -44,8 +52,7 @@
   const orderDialog = document.querySelector("#shop-order-dialog");
   const orderForm = document.querySelector("#shop-order-form");
   const orderName = document.querySelector("#shop-order-name");
-  const orderDiscord = document.querySelector("#shop-order-discord");
-  const orderAccountNote = document.querySelector("#shop-order-account-note");
+  const orderLoginPrompt = document.querySelector("#shop-order-login-prompt");
   const orderPhone = document.querySelector("#shop-order-phone");
   const orderSummary = document.querySelector("#shop-order-summary");
   const orderSubmit = document.querySelector("#shop-order-submit");
@@ -86,6 +93,14 @@
   };
   let products = [];
   let editingProduct = null;
+  const orderStatusLabels = {
+    pending: "تم الطلب",
+    processing: "جاري التنفيذ",
+    completed: "مكتمل",
+    delivered: "تم التسليم",
+    cancelled: "ملغي سابقًا",
+  };
+  const activeOrderStatuses = ["pending", "processing", "completed", "delivered"];
 
   function setStatus(element, message, isError = false) {
     element.textContent = message;
@@ -203,23 +218,18 @@
     setStatus(shopStatus, `أُضيف «${product.name}» إلى السلة.`);
   }
 
-  function discordOrderIdentity(session) {
-    const user = session && session.user;
-    const metadata = user?.user_metadata || {};
-    const identity = user?.identities?.find((item) => item.provider === "discord")?.identity_data || {};
-    const name =
-      identity.global_name ||
-      metadata.global_name ||
-      metadata.full_name ||
-      metadata.name ||
-      "حساب Discord";
-    const username =
-      identity.username ||
-      metadata.username ||
-      metadata.user_name ||
-      metadata.preferred_username ||
-      name;
-    return { name, username };
+  function hasDiscordSession(session) {
+    return Boolean(session && (
+      session.user.identities?.some((identity) => identity.provider === "discord") ||
+      session.user.app_metadata?.provider === "discord" ||
+      session.user.app_metadata?.providers?.includes("discord")
+    ));
+  }
+
+  function updateOrderLoginState() {
+    const signedIn = hasDiscordSession(currentSession);
+    orderForm.hidden = !signedIn;
+    orderLoginPrompt.hidden = signedIn;
   }
 
   function renderOrderSummary(items) {
@@ -262,16 +272,7 @@
     pendingOrderItems = validItems.map(({ product, quantity }) => ({ productId: product.id, quantity }));
     orderForm.reset();
     orderPhone.value = "";
-    orderName.readOnly = Boolean(currentSession);
-    orderDiscord.readOnly = Boolean(currentSession);
-    orderAccountNote.textContent = currentSession
-      ? "تم تعبئة الاسم واسم Discord من حسابك ولا يمكن تعديلهما."
-      : "سجّل الدخول بـDiscord لتعبئة الاسم واسم المستخدم تلقائيًا.";
-    if (currentSession) {
-      const identity = discordOrderIdentity(currentSession);
-      orderName.value = identity.name;
-      orderDiscord.value = identity.username;
-    }
+    updateOrderLoginState();
     renderOrderSummary(validItems);
     setStatus(orderStatus, "");
     isSubmittingOrder = false;
@@ -314,7 +315,6 @@
     imageWrap.className = "shop-product-image-wrap";
     const image = document.createElement("img");
     image.className = "shop-product-image";
-    image.src = imageUrl(product.image_path);
     image.alt = product.name;
     image.loading = "lazy";
     image.referrerPolicy = "no-referrer";
@@ -330,6 +330,7 @@
       image.hidden = true;
       fallback.hidden = false;
     });
+    image.src = imageUrl(product.image_path);
     imageWrap.append(image, fallback);
 
     const body = document.createElement("div");
@@ -453,24 +454,13 @@
       return;
     }
 
-    const statusLabels = {
-      pending: "جديد",
-      contacted: "تم التواصل",
-      completed: "مكتمل",
-      cancelled: "ملغي",
-    };
-    const statusOptions = [
-      ["pending", "جديد"],
-      ["contacted", "تم التواصل"],
-      ["completed", "مكتمل"],
-      ["cancelled", "ملغي - إرجاع الكمية للمخزون"],
-    ];
-
     orders.forEach((order) => {
-      const card = document.createElement("article");
+      const card = document.createElement("details");
       card.className = "shop-order-card";
-      const heading = document.createElement("h4");
-      heading.textContent = `طلب ${order.id.slice(0, 8)} — ${statusLabels[order.status] || order.status}`;
+      const heading = document.createElement("summary");
+      heading.textContent = `طلب ${order.id.slice(0, 8)} — ${order.customer_name} — ${orderStatusLabels[order.status] || order.status}`;
+      const details = document.createElement("div");
+      details.className = "shop-order-details";
       const date = document.createElement("p");
       date.textContent = new Intl.DateTimeFormat("ar-SA", {
         dateStyle: "medium",
@@ -489,21 +479,27 @@
 
       const total = document.createElement("p");
       total.textContent = `المجموع: ${formatPrice(order.total)}`;
-      card.append(heading, date, customer, items, total);
+      details.append(date, customer, items, total);
       if (order.notes) {
         const notes = document.createElement("p");
         notes.textContent = `ملاحظات العميل: ${order.notes}`;
-        card.append(notes);
+        details.append(notes);
       }
 
       const controls = document.createElement("div");
       controls.className = "shop-order-admin-controls";
       const select = document.createElement("select");
       select.dataset.orderStatus = order.id;
-      statusOptions.forEach(([value, label]) => {
+      if (order.status === "cancelled") {
+        const oldStatus = document.createElement("option");
+        oldStatus.value = "cancelled";
+        oldStatus.textContent = orderStatusLabels.cancelled;
+        select.append(oldStatus);
+      }
+      activeOrderStatuses.forEach((value) => {
         const option = document.createElement("option");
         option.value = value;
-        option.textContent = label;
+        option.textContent = orderStatusLabels[value];
         select.append(option);
       });
       select.value = order.status;
@@ -512,8 +508,40 @@
       save.dataset.orderAction = "save-status";
       save.dataset.orderId = order.id;
       save.textContent = "حفظ الحالة";
-      controls.append(select, save);
-      card.append(controls);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.orderAction = "delete";
+      remove.dataset.orderId = order.id;
+      remove.textContent = "حذف الطلب";
+      controls.append(select, save, remove);
+      details.append(controls);
+      const events = [...(order.events || [])].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      const deliveryLabels = {
+        queued: "بانتظار الإرسال",
+        sending: "قيد الإرسال؛ تحقق من Discord قبل إعادة المحاولة",
+        sent: "تم الإرسال",
+        failed: "فشل الإرسال",
+        unknown: "الإرسال غير مؤكد؛ تحقق من Discord قبل إعادة المحاولة",
+      };
+      events.forEach((event) => {
+        const line = document.createElement("div");
+        line.className = "shop-dm-event";
+        const text = document.createElement("span");
+        text.textContent = `${orderStatusLabels[event.kind] || event.kind}: ${deliveryLabels[event.delivery_status] || event.delivery_status}`;
+        line.append(text);
+        if (event.discord_id && ["queued", "failed"].includes(event.delivery_status)) {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.dataset.orderAction = "retry-message";
+          retry.dataset.eventId = event.id;
+          retry.textContent = "إرسال";
+          line.append(retry);
+        } else if (!event.discord_id) {
+          text.textContent += " — معرّف Discord غير متاح";
+        }
+        details.append(line);
+      });
+      card.append(heading, details);
       ordersList.append(card);
     });
   }
@@ -523,7 +551,7 @@
     setStatus(ordersStatus, "جاري تحميل الطلبات...");
     const { data, error } = await supabaseClient
       .from("milan_shop_orders")
-      .select("id,customer_name,discord_username,phone,notes,total,status,created_at,items:milan_shop_order_items(product_name,unit_price,quantity)")
+      .select("id,customer_name,discord_username,phone,notes,total,status,created_at,items:milan_shop_order_items(product_name,unit_price,quantity),events:milan_shop_dm_events(id,kind,discord_id,delivery_status,created_at)")
       .order("created_at", { ascending: false });
     if (error) {
       setStatus(ordersStatus, `تعذّر تحميل الطلبات: ${error.message}`, true);
@@ -539,6 +567,10 @@
     if (!isOwner || !currentSession) return;
     const select = ordersList.querySelector(`select[data-order-status="${CSS.escape(orderId)}"]`);
     if (!select) return;
+    if (!activeOrderStatuses.includes(select.value)) {
+      setStatus(ordersStatus, "اختر حالة جديدة للطلب.", true);
+      return;
+    }
     const { error } = await supabaseClient.rpc("milan_set_shop_order_status", {
       p_order_id: orderId,
       p_status: select.value,
@@ -551,14 +583,136 @@
       return;
     }
 
-    setStatus(ordersStatus, "تم تحديث حالة الطلب.");
     await loadShopData();
     await loadOrders();
+    setStatus(ordersStatus, "تم تحديث حالة الطلب. راجع حالة رسالة Discord داخل الطلب.");
+  }
+
+  async function deleteOrder(orderId) {
+    if (!isOwner || !currentSession || !window.confirm("حذف الطلب نهائيًا وإرجاع كمياته للمخزون؟ لا يمكن التراجع.")) return;
+    const { error } = await supabaseClient.rpc("milan_delete_shop_order", { p_order_id: orderId });
+    if (error) {
+      setStatus(ordersStatus, `تعذّر حذف الطلب: ${error.message}`, true);
+      return;
+    }
+    await loadShopData();
+    await loadOrders();
+    setStatus(ordersStatus, "تم حذف الطلب وإرجاع الكميات المتاحة للمخزون.");
+  }
+
+  async function retryOrderMessage(eventId) {
+    if (!isOwner || !currentSession) return;
+    setStatus(ordersStatus, "جاري إرسال رسالة Discord...");
+    const { data, error } = await supabaseClient.functions.invoke("milan-shop-messages", { body: { id: eventId } });
+    if (error) {
+      setStatus(ordersStatus, `تعذّر تشغيل خدمة الرسائل: ${error.message}`, true);
+      return;
+    }
+    await loadOrders();
+    setStatus(ordersStatus, data.status === "sent" ? "تم إرسال الرسالة." :
+      data.status === "not_claimed" ? "الرسالة قيد الإرسال أو أُرسلت مسبقًا؛ حدّث الطلبات." :
+        "لم يتأكد إرسال الرسالة؛ راجع حالتها داخل الطلب.", data.status !== "sent");
+  }
+
+  async function loadOrderMessages() {
+    if (!isOwner || !currentSession) return;
+    messagesList.replaceChildren();
+    setStatus(messagesStatus, "جاري تحميل الرسائل...");
+    const fields = "kind,title,body,color,footer,image_path,image_mode,updated_at";
+    const { data, error } = await supabaseClient.from("milan_shop_dm_templates").select(fields);
+    if (error || !data || !activeOrderStatuses.every((kind) => data.some((item) => item.kind === kind))) {
+      setStatus(messagesStatus, `تعذّر تحميل رسائل الطلبات: ${error?.message || "القوالب غير مكتملة. طبّق تحديث قاعدة البيانات."}`, true);
+      return;
+    }
+    if (!isOwner || !messagesDialog.open) return;
+    activeOrderStatuses.forEach((kind) => {
+      const item = data.find((entry) => entry.kind === kind);
+      const section = document.querySelector("#shop-message-template").content.firstElementChild.cloneNode(true);
+      const form = section.querySelector("form");
+      const status = section.querySelector("[role='status']");
+      const image = section.querySelector(".shop-message-image");
+      let imagePath = item.image_path;
+      let updatedAt = item.updated_at;
+      section.querySelector("summary").textContent = `رسالة ${orderStatusLabels[kind]}`;
+      form.elements.title.value = item.title;
+      form.elements.body.value = item.body;
+      form.elements.color.value = `#${item.color.toString(16).padStart(6, "0")}`;
+      form.elements.footer.value = item.footer;
+      form.elements.image_mode.value = item.image_mode;
+      function showImage() {
+        image.hidden = !imagePath;
+        if (imagePath) image.src = supabaseClient.storage.from("milan-shop-message-images").getPublicUrl(imagePath).data.publicUrl;
+        else image.removeAttribute("src");
+      }
+      showImage();
+      section.querySelector("[data-remove-image]").addEventListener("click", () => {
+        imagePath = "";
+        form.elements.image.value = "";
+        showImage();
+      });
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!isOwner || !currentSession) {
+          setStatus(status, "يلزم تسجيل الدخول بحساب المالك.", true);
+          return;
+        }
+        if (!form.elements.body.value.trim()) {
+          setStatus(status, "اكتب نص الرسالة أولًا.", true);
+          return;
+        }
+        const file = form.elements.image.files[0];
+        const extensions = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+        if (file && (!extensions[file.type] || !file.size || file.size > 4194304)) {
+          setStatus(status, "اختر صورة PNG أو JPG أو GIF أو WebP حتى 4 ميجابايت.", true);
+          return;
+        }
+        const button = form.querySelector("[type='submit']");
+        button.disabled = true;
+        setStatus(status, "جاري حفظ الرسالة...");
+        try {
+          if (file) {
+            const path = `${currentSession.user.id}/${crypto.randomUUID()}.${extensions[file.type]}`;
+            const { error: uploadError } = await supabaseClient.storage.from("milan-shop-message-images")
+              .upload(path, file, { contentType: file.type });
+            if (uploadError) throw uploadError;
+            imagePath = path;
+            form.elements.image.value = "";
+            showImage();
+          }
+          const nextUpdatedAt = new Date(Math.max(Date.now(), Date.parse(updatedAt) + 1)).toISOString();
+          const values = {
+            title: form.elements.title.value.trim(), body: form.elements.body.value.trim(),
+            color: parseInt(form.elements.color.value.slice(1), 16), footer: form.elements.footer.value.trim(),
+            image_path: imagePath, image_mode: form.elements.image_mode.value, updated_at: nextUpdatedAt,
+          };
+          const result = await supabaseClient.from("milan_shop_dm_templates").update(values)
+            .eq("kind", kind).eq("updated_at", updatedAt).select(fields).maybeSingle();
+          if (result.error) throw result.error;
+          if (!result.data) {
+            setStatus(status, "تغيرت الرسالة منذ فتحها. أعد فتح رسائل الطلبات قبل التعديل.", true);
+            return;
+          }
+          updatedAt = result.data.updated_at;
+          setStatus(status, "تم حفظ الرسالة.");
+        } catch (error) {
+          console.error("تعذّر حفظ رسالة الطلب:", error);
+          setStatus(status, `تعذّر حفظ الرسالة: ${error.message || error}`, true);
+        } finally {
+          button.disabled = false;
+        }
+      });
+      messagesList.append(section);
+    });
+    setStatus(messagesStatus, "");
   }
 
   async function submitOrder(event) {
     event.preventDefault();
     if (isSubmittingOrder) return;
+    if (!hasDiscordSession(currentSession)) {
+      updateOrderLoginState();
+      return;
+    }
     if (!pendingOrderItems.length) {
       setStatus(orderStatus, "أضف منتجًا إلى الطلب أولًا.", true);
       return;
@@ -570,7 +724,7 @@
     try {
       const { error } = await supabaseClient.rpc("milan_create_shop_order", {
         p_customer_name: orderName.value.trim(),
-        p_discord_username: orderDiscord.value.trim(),
+        p_discord_username: "",
         p_phone: orderPhone.value.trim(),
         p_notes: String(new FormData(orderForm).get("notes") || "").trim(),
         p_items: pendingOrderItems.map((item) => ({
@@ -579,9 +733,11 @@
         })),
       });
       if (error) {
-        const message = error.message.includes("PRODUCT_UNAVAILABLE")
-          ? "عذرًا، تغيّرت الكمية المتوفرة. حدّث المنتجات وحاول مرة أخرى."
-          : `تعذّر إرسال الطلب: ${error.message}`;
+        const message = error.message.includes("DISCORD_LOGIN_REQUIRED")
+          ? "الرجاء تسجيل الدخول عبر Discord لمتابعة عملية الطلب."
+          : error.message.includes("PRODUCT_UNAVAILABLE")
+            ? "عذرًا، تغيّرت الكمية المتوفرة. حدّث المنتجات وحاول مرة أخرى."
+            : `تعذّر إرسال الطلب: ${error.message}`;
         setStatus(orderStatus, message, true);
         return;
       }
@@ -632,16 +788,23 @@
     currentSession = session;
     isOwner = false;
     adminButton.hidden = true;
+    if (!session) {
+      [adminDialog, settingsDialog, productsDialog, ordersDialog, productDialog, messagesDialog].forEach((dialog) => {
+        if (dialog.open) dialog.close();
+      });
+      orders = [];
+      ordersList.replaceChildren();
+    }
     if (wasOwner) renderShop();
     loginButton.hidden = Boolean(session);
     logoutButton.hidden = !session;
-    accountName.hidden = !session;
-    accountName.textContent = session
-      ? session.user.user_metadata?.global_name ||
-        session.user.user_metadata?.full_name ||
-        session.user.user_metadata?.name ||
-        "حساب Discord"
-      : "";
+    accountAvatar.hidden = !session;
+    accountImage.hidden = true;
+    accountFallback.hidden = false;
+    accountImage.removeAttribute("src");
+    const avatarUrl = session?.user.user_metadata?.avatar_url || session?.user.user_metadata?.picture;
+    if (avatarUrl) accountImage.src = avatarUrl;
+    if (orderDialog.open) updateOrderLoginState();
 
     if (!session || !supabaseClient) return;
     const { data, error } = await supabaseClient.rpc("milan_can_manage_rules");
@@ -771,7 +934,7 @@
     productDialog.close();
     editingProduct = null;
     const loaded = await loadShopData();
-    if (loaded && adminDialog.open) renderManageList();
+    if (loaded && productsDialog.open) renderManageList();
   }
 
   async function deleteProduct(product) {
@@ -823,12 +986,31 @@
 
   adminButton.addEventListener("click", () => {
     if (!isOwner) return;
-    setSettingsForm();
-    renderManageList();
-    setStatus(settingsStatus, "");
-    setStatus(productsStatus, "");
     adminDialog.showModal();
+  });
+
+  document.querySelector("#shop-settings-open").addEventListener("click", () => {
+    if (!isOwner) return;
+    setSettingsForm();
+    settingsForm.querySelectorAll("details").forEach((item) => { item.open = false; });
+    setStatus(settingsStatus, "");
+    settingsDialog.showModal();
+  });
+  document.querySelector("#shop-products-open").addEventListener("click", () => {
+    if (!isOwner) return;
+    renderManageList();
+    setStatus(productsStatus, "");
+    productsDialog.showModal();
+  });
+  document.querySelector("#shop-orders-open").addEventListener("click", () => {
+    if (!isOwner) return;
+    ordersDialog.showModal();
     void loadOrders();
+  });
+  document.querySelector("#shop-messages-open").addEventListener("click", () => {
+    if (!isOwner) return;
+    messagesDialog.showModal();
+    void loadOrderMessages();
   });
 
   cartButton.addEventListener("click", () => {
@@ -865,10 +1047,22 @@
     openOrderForm([{ productId: selectedProduct.id, quantity: 1 }]);
   });
   orderForm.addEventListener("submit", (event) => void submitOrder(event));
+  document.querySelector("#shop-order-login").addEventListener("click", () => loginButton.click());
+  accountImage.addEventListener("load", () => {
+    accountImage.hidden = false;
+    accountFallback.hidden = true;
+  });
+  accountImage.addEventListener("error", () => {
+    accountImage.hidden = true;
+    accountFallback.hidden = false;
+  });
   ordersRefresh.addEventListener("click", () => void loadOrders());
   ordersList.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-order-action='save-status']");
-    if (button) void updateOrderStatus(button.dataset.orderId);
+    const button = event.target.closest("button[data-order-action]");
+    if (!button) return;
+    if (button.dataset.orderAction === "save-status") void updateOrderStatus(button.dataset.orderId);
+    else if (button.dataset.orderAction === "delete") void deleteOrder(button.dataset.orderId);
+    else if (button.dataset.orderAction === "retry-message") void retryOrderMessage(button.dataset.eventId);
   });
 
   document.querySelector("#shop-product-add").addEventListener("click", () => openProductEditor());

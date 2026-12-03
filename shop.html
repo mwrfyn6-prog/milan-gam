@@ -28,11 +28,14 @@
         <a class="nav-link active" href="shop.html" aria-current="page">متجر</a>
       </nav>
       <div class="header-actions shop-header-actions">
+        <span class="shop-account-avatar" id="shop-account-avatar" role="img" aria-label="صورة حساب Discord" hidden>
+          <img id="shop-account-image" alt="" referrerpolicy="no-referrer" hidden />
+          <span id="shop-account-fallback" aria-hidden="true">●</span>
+        </span>
         <button class="shop-cart-button" id="shop-cart-open" type="button" aria-label="فتح سلة التسوق">
           السلة <span id="shop-cart-count">0</span>
         </button>
         <button class="discord-button" id="shop-login" type="button">دخول Discord</button>
-        <span class="shop-account-name" id="shop-account-name" hidden></span>
         <button class="shop-logout" id="shop-logout" type="button" hidden>تسجيل الخروج</button>
         <button class="shop-gear" id="shop-admin-open" type="button" aria-label="إدارة المتجر" title="إدارة المتجر" hidden>⚙</button>
       </div>
@@ -84,21 +87,72 @@
       <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
       <span class="section-kicker">إعدادات المالك</span>
       <h2 id="shop-admin-title">إدارة المتجر</h2>
+      <div class="shop-admin-menu">
+        <button class="secondary-button" id="shop-settings-open" type="button">إعدادات الموقع</button>
+        <button class="secondary-button" id="shop-products-open" type="button">المنتجات</button>
+        <button class="secondary-button" id="shop-orders-open" type="button">الطلبات</button>
+        <button class="secondary-button" id="shop-messages-open" type="button">رسائل الطلبات</button>
+      </div>
+    </dialog>
+
+    <dialog class="room-dialog shop-dialog" id="shop-settings-dialog" aria-labelledby="shop-settings-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إدارة المتجر</span>
+      <h2 id="shop-settings-title">إعدادات الموقع</h2>
       <form class="shop-form" id="shop-settings-form">
-        <label for="shop-header-input">النص العلوي</label>
-        <textarea id="shop-header-input" name="header_text" rows="3" maxlength="500" placeholder="اكتب رسالة ترحيبية أو إعلانًا"></textarea>
-        <label for="shop-whatsapp-input">رقم واتساب مع مفتاح الدولة</label>
-        <input id="shop-whatsapp-input" name="whatsapp_phone" type="tel" maxlength="30" placeholder="مثال: 9665xxxxxxxx" />
-        <label for="shop-phone-input">رقم الجوال</label>
-        <input id="shop-phone-input" name="phone" type="tel" maxlength="30" placeholder="مثال: 05xxxxxxxx" />
-        <label for="shop-return-input">سياسة الاسترجاع</label>
-        <textarea id="shop-return-input" name="return_policy" rows="4" maxlength="5000" placeholder="اكتب سياسة الاسترجاع هنا"></textarea>
-        <label for="shop-about-input">من نحن</label>
-        <textarea id="shop-about-input" name="about_us" rows="4" maxlength="5000" placeholder="اكتب نبذة عن المتجر هنا"></textarea>
+        <details class="shop-setting"><summary>النص العلوي</summary>
+          <label for="shop-header-input">النص العلوي</label>
+          <textarea id="shop-header-input" name="header_text" rows="3" maxlength="500" placeholder="اكتب رسالة ترحيبية أو إعلانًا"></textarea>
+        </details>
+        <details class="shop-setting"><summary>رقم واتساب</summary>
+          <label for="shop-whatsapp-input">رقم واتساب مع مفتاح الدولة</label>
+          <input id="shop-whatsapp-input" name="whatsapp_phone" type="tel" maxlength="30" placeholder="مثال: 9665xxxxxxxx" />
+        </details>
+        <details class="shop-setting"><summary>رقم الجوال</summary>
+          <label for="shop-phone-input">رقم الجوال</label>
+          <input id="shop-phone-input" name="phone" type="tel" maxlength="30" placeholder="مثال: 05xxxxxxxx" />
+        </details>
+        <details class="shop-setting"><summary>سياسة الاسترجاع</summary>
+          <label for="shop-return-input">سياسة الاسترجاع</label>
+          <textarea id="shop-return-input" name="return_policy" rows="4" maxlength="5000" placeholder="اكتب سياسة الاسترجاع هنا"></textarea>
+        </details>
+        <details class="shop-setting"><summary>من نحن</summary>
+          <label for="shop-about-input">من نحن</label>
+          <textarea id="shop-about-input" name="about_us" rows="4" maxlength="5000" placeholder="اكتب نبذة عن المتجر هنا"></textarea>
+        </details>
         <button class="primary-button shop-save-button" type="submit">حفظ الإعدادات</button>
         <p class="shop-dialog-status" id="shop-settings-status" role="status" aria-live="polite" hidden></p>
       </form>
+    </dialog>
 
+    <dialog class="room-dialog shop-dialog" id="shop-messages-dialog" aria-labelledby="shop-messages-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إدارة المتجر</span>
+      <h2 id="shop-messages-title">رسائل الطلبات</h2>
+      <p class="shop-dialog-status" id="shop-messages-status" role="status" aria-live="polite"></p>
+      <div class="shop-message-list" id="shop-message-list"></div>
+    </dialog>
+    <template id="shop-message-template">
+      <details class="shop-setting">
+        <summary></summary>
+        <form class="shop-form">
+          <label>عنوان الإيمبد<input name="title" type="text" maxlength="256" /></label>
+          <label>نص الرسالة<textarea name="body" rows="4" maxlength="1500" required></textarea></label>
+          <label>لون الإيمبد<input name="color" type="color" /></label>
+          <label>التذييل<input name="footer" type="text" maxlength="512" /></label>
+          <label>صورة الإيمبد<input name="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" /></label>
+          <label>مكان الصورة<select name="image_mode"><option value="image">صورة كبيرة</option><option value="thumbnail">صورة صغيرة</option></select></label>
+          <img class="shop-message-image" alt="صورة الرسالة الحالية" hidden />
+          <button type="button" class="secondary-button" data-remove-image>إزالة الصورة</button>
+          <button type="submit" class="primary-button">حفظ الرسالة</button>
+          <p class="shop-dialog-status" role="status" aria-live="polite" hidden></p>
+        </form>
+      </details>
+    </template>
+
+    <dialog class="room-dialog shop-dialog" id="shop-products-dialog" aria-labelledby="shop-manage-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إدارة المتجر</span>
       <section class="shop-manage-products" aria-labelledby="shop-manage-title">
         <div class="shop-manage-heading">
           <h3 id="shop-manage-title">المنتجات</h3>
@@ -107,7 +161,11 @@
         <div class="shop-manage-list" id="shop-manage-list"></div>
         <p class="shop-dialog-status" id="shop-products-status" role="status" aria-live="polite" hidden></p>
       </section>
+    </dialog>
 
+    <dialog class="room-dialog shop-dialog" id="shop-orders-dialog" aria-labelledby="shop-orders-title">
+      <button class="dialog-close" type="button" data-dialog-close aria-label="إغلاق">×</button>
+      <span class="section-kicker">إدارة المتجر</span>
       <section class="shop-manage-orders" aria-labelledby="shop-orders-title">
         <div class="shop-manage-heading">
           <h3 id="shop-orders-title">الطلبات</h3>
@@ -171,12 +229,13 @@
       <span class="section-kicker">إتمام الطلب</span>
       <h2 id="shop-order-title">معلومات التواصل</h2>
       <div class="shop-order-summary" id="shop-order-summary"></div>
+      <div id="shop-order-login-prompt" hidden>
+        <p>الرجاء تسجيل الدخول عبر Discord لمتابعة عملية الطلب.</p>
+        <button class="discord-button" id="shop-order-login" type="button">دخول Discord</button>
+      </div>
       <form class="shop-form" id="shop-order-form">
         <label for="shop-order-name">الاسم</label>
         <input id="shop-order-name" name="customer_name" type="text" maxlength="120" autocomplete="name" required />
-        <label for="shop-order-discord">اسم المستخدم في Discord</label>
-        <input id="shop-order-discord" name="discord_username" type="text" maxlength="100" required />
-        <small id="shop-order-account-note">سجّل الدخول بـDiscord لتعبئة الاسم واسم المستخدم تلقائيًا.</small>
         <label for="shop-order-phone">رقم الجوال</label>
         <input id="shop-order-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" required />
         <label for="shop-order-notes">ملاحظات (اختياري)</label>

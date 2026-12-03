@@ -37,6 +37,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .header-cta:hover { color: #fff; background: var(--purple); }
 .leaderboard-header-button { background: transparent; cursor: pointer; }
 .leaderboard-screen-backdrop { position: fixed; z-index: 89; inset: 0; background: #17151d66; backdrop-filter: blur(4px); opacity: 0; transition: opacity .22s; }
+#open-games-screen[hidden], #open-leaderboard-screen[hidden] { display: none !important; }
 .leaderboard-screen-backdrop[hidden],
 .leaderboard-screen[hidden] { display: none !important; }
 .leaderboard-screen-backdrop.open { opacity: 1; }

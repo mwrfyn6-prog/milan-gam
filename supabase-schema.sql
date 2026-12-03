@@ -215,7 +215,9 @@ grant insert, update, delete on public.milan_shop_products to authenticated;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('milan-shop-images', 'milan-shop-images', true, 4194304,
   array['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
-on conflict (id) do nothing;
+on conflict (id) do update set public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
 drop policy if exists "Anyone can view Milan shop images" on storage.objects;
 create policy "Anyone can view Milan shop images" on storage.objects
   for select to anon, authenticated using (bucket_id = 'milan-shop-images');
@@ -249,6 +251,10 @@ create table if not exists public.milan_shop_orders (
   updated_at timestamptz not null default now()
 );
 create index if not exists milan_shop_orders_created_at_idx on public.milan_shop_orders (created_at desc);
+alter table public.milan_shop_orders drop constraint if exists milan_shop_orders_status_check;
+update public.milan_shop_orders set status = 'processing' where status = 'contacted';
+alter table public.milan_shop_orders add constraint milan_shop_orders_status_check
+  check (status in ('pending', 'processing', 'completed', 'delivered', 'cancelled'));
 alter table public.milan_shop_orders enable row level security;
 drop policy if exists "Owner can view Milan shop orders" on public.milan_shop_orders;
 create policy "Owner can view Milan shop orders" on public.milan_shop_orders
@@ -322,19 +328,16 @@ begin
         and identity_record.provider = 'discord'
       limit 1;
 
-    v_customer_name := coalesce(
-      nullif(btrim(v_identity ->> 'global_name'), ''),
-      nullif(btrim(v_metadata ->> 'global_name'), ''),
-      nullif(btrim(v_metadata ->> 'full_name'), ''),
-      nullif(btrim(v_metadata ->> 'name'), ''),
-      'حساب Discord'
-    );
     v_discord_username := coalesce(
       nullif(btrim(v_identity ->> 'username'), ''),
       nullif(btrim(v_metadata ->> 'username'), ''),
       nullif(btrim(v_metadata ->> 'user_name'), ''),
       nullif(btrim(v_metadata ->> 'preferred_username'), ''),
-      v_customer_name
+      nullif(btrim(v_identity ->> 'global_name'), ''),
+      nullif(btrim(v_metadata ->> 'global_name'), ''),
+      nullif(btrim(v_metadata ->> 'full_name'), ''),
+      nullif(btrim(v_metadata ->> 'name'), ''),
+      'حساب Discord'
     );
   end if;
 
@@ -407,7 +410,7 @@ begin
   if not coalesce(public.milan_can_manage_rules(), false) then
     raise exception 'NOT_AUTHORIZED';
   end if;
-  if p_status is null or p_status not in ('pending', 'contacted', 'completed', 'cancelled') then
+  if p_status is null or p_status not in ('pending', 'processing', 'completed', 'delivered') then
     raise exception 'INVALID_ORDER_STATUS';
   end if;
 
@@ -465,6 +468,133 @@ end;
 $$;
 revoke all on function public.milan_set_shop_order_status(uuid, text) from public, anon, authenticated;
 grant execute on function public.milan_set_shop_order_status(uuid, text) to authenticated;
+
+create or replace function public.milan_delete_shop_order(p_order_id uuid)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_status text;
+  v_item record;
+begin
+  if not coalesce(public.milan_can_manage_rules(), false) then
+    raise exception 'NOT_AUTHORIZED';
+  end if;
+  select status into v_status from public.milan_shop_orders where id = p_order_id for update;
+  if not found then raise exception 'ORDER_NOT_FOUND'; end if;
+  if v_status <> 'cancelled' then
+    for v_item in
+      select product_id, sum(quantity)::bigint as item_quantity
+      from public.milan_shop_order_items
+      where order_id = p_order_id and product_id is not null
+      group by product_id order by product_id
+    loop
+      update public.milan_shop_products
+      set quantity = quantity + v_item.item_quantity::integer, updated_at = now()
+      where id = v_item.product_id;
+    end loop;
+  end if;
+  delete from public.milan_shop_orders where id = p_order_id;
+end;
+$$;
+revoke all on function public.milan_delete_shop_order(uuid) from public, anon, authenticated;
+grant execute on function public.milan_delete_shop_order(uuid) to authenticated;
+
+create table if not exists public.milan_shop_dm_templates (
+  kind text primary key check (kind in ('pending', 'processing', 'completed', 'delivered')),
+  title text not null default '' check (char_length(title) <= 256),
+  body text not null check (char_length(body) between 1 and 1500 and length(trim(body)) > 0),
+  color integer not null check (color between 0 and 16777215),
+  footer text not null default '' check (char_length(footer) <= 512),
+  image_path text not null default '' check (image_path = '' or image_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$'),
+  image_mode text not null default 'image' check (image_mode in ('image', 'thumbnail')),
+  updated_at timestamptz not null default now()
+);
+insert into public.milan_shop_dm_templates (kind, title, body, color)
+values
+  ('pending', 'تم استلام طلبك', 'شكرًا لك! تم استلام طلبك.', 7754710),
+  ('processing', 'جاري تنفيذ طلبك', 'بدأنا تنفيذ طلبك.', 7754710),
+  ('completed', 'اكتمل طلبك', 'تم إكمال طلبك.', 7754710),
+  ('delivered', 'تم تسليم طلبك', 'تم تسليم طلبك. شكرًا لك!', 7754710)
+on conflict (kind) do nothing;
+alter table public.milan_shop_dm_templates enable row level security;
+drop policy if exists "Owner can view shop DM templates" on public.milan_shop_dm_templates;
+create policy "Owner can view shop DM templates" on public.milan_shop_dm_templates
+  for select to authenticated using ((select public.milan_can_manage_rules()));
+drop policy if exists "Owner can update shop DM templates" on public.milan_shop_dm_templates;
+create policy "Owner can update shop DM templates" on public.milan_shop_dm_templates
+  for update to authenticated using ((select public.milan_can_manage_rules()))
+  with check ((select public.milan_can_manage_rules()));
+revoke all on public.milan_shop_dm_templates from public, anon, authenticated;
+grant select, update on public.milan_shop_dm_templates to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('milan-shop-message-images', 'milan-shop-message-images', true, 4194304,
+  array['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+on conflict (id) do update set public = excluded.public,
+  file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "Owner can upload shop message images" on storage.objects;
+create policy "Owner can upload shop message images" on storage.objects
+  for insert to authenticated with check (
+    bucket_id = 'milan-shop-message-images'
+    and (select public.milan_can_manage_rules())
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$'
+  );
+
+create table if not exists public.milan_shop_dm_events (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.milan_shop_orders(id) on delete cascade,
+  discord_id text not null check (discord_id = '' or discord_id ~ '^[0-9]{1,25}$'),
+  kind text not null references public.milan_shop_dm_templates(kind),
+  delivery_status text not null default 'queued' check (delivery_status in ('queued', 'sending', 'sent', 'failed', 'unknown')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists milan_shop_dm_events_order_idx on public.milan_shop_dm_events (order_id, created_at desc);
+alter table public.milan_shop_dm_events enable row level security;
+drop policy if exists "Owner can view shop DM events" on public.milan_shop_dm_events;
+create policy "Owner can view shop DM events" on public.milan_shop_dm_events
+  for select to authenticated using ((select public.milan_can_manage_rules()));
+revoke all on public.milan_shop_dm_events from public, anon, authenticated;
+grant select on public.milan_shop_dm_events to authenticated;
+
+create extension if not exists pg_net with schema extensions;
+create or replace function public.milan_queue_shop_dm()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_discord_id text;
+  v_event_id uuid;
+  v_url text;
+  v_secret text;
+begin
+  if tg_op = 'UPDATE' and new.status is not distinct from old.status then return new; end if;
+  if new.status not in ('pending', 'processing', 'completed', 'delivered') then return new; end if;
+  select identity_data ->> 'sub' into v_discord_id
+    from auth.identities where user_id = new.user_id and provider = 'discord' limit 1;
+  if v_discord_id is null or v_discord_id !~ '^[0-9]{1,25}$' then
+    insert into public.milan_shop_dm_events (order_id, discord_id, kind, delivery_status)
+      values (new.id, '', new.status, 'failed');
+    return new;
+  end if;
+  insert into public.milan_shop_dm_events (order_id, discord_id, kind)
+    values (new.id, v_discord_id, new.status) returning id into v_event_id;
+  select decrypted_secret into v_url from vault.decrypted_secrets where name = 'milan_shop_notifications_url' limit 1;
+  select decrypted_secret into v_secret from vault.decrypted_secrets where name = 'milan_shop_notifications_secret' limit 1;
+  if v_url is not null and v_secret is not null then
+    perform net.http_post(
+      url := v_url,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'x-milan-order-secret', v_secret),
+      body := jsonb_build_object('id', v_event_id), timeout_milliseconds := 20000
+    );
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.milan_queue_shop_dm() from public, anon, authenticated;
+drop trigger if exists milan_shop_order_dm_trigger on public.milan_shop_orders;
+create trigger milan_shop_order_dm_trigger after insert or update of status on public.milan_shop_orders
+  for each row execute function public.milan_queue_shop_dm();
 
 create table if not exists public.milan_rules (
   id integer primary key check (id = 1),
